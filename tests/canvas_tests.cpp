@@ -517,8 +517,64 @@ static void Run(){
     RunRotation();
     RunZoomTools();
     RunSpeechHighlight();
+    RunFileInsert();
 }
 // 临时视图旋转：布局尺寸、坐标往返、瓦片覆盖、控制点方向、拖动 / 缩放在页面坐标中正确、文字编辑被拦截、视图状态。
+// 拖入文件的插入点：连续阅读（页上 / 下半、缝隙、首尾、滚动偏移）、双页对开（封面、页对中缝）、页面网格（行首 / 行尾 / 中缝）；
+// 以及回调分流：没有光标位置时退回“打开”，侧栏缩略图不接管。
+static void RunFileInsert(){
+    {
+        PdfCanvas c;c.request_tile=[](TileRequest){};
+        c.DocumentPages(std::vector<PageInfo>(5,{600,800,0,0}),31);c.Arrange({0,0,900,700});c.FitWidth();
+        const auto at=[&](float y,lumen::Rect* line=nullptr){return c.FileInsertPoint({450,y-c.scroll_},line);};
+        const auto r1=c.layout_[1].rect;
+        Check(c.FileInsertPoint({450,1})==0,"insert point: above the first page");
+        Check(at(r1.y+r1.h*.25f)==1,"insert point: top half of page 2 inserts before it");
+        Check(at(r1.y+r1.h*.75f)==2,"insert point: bottom half of page 2 inserts after it");
+        Check(at(c.layout_[4].rect.Bottom()+500)==5,"insert point: below the last page appends");
+        lumen::Rect line;at(r1.y+r1.h*.25f,&line);
+        Check(line.w>line.h&&line.y<r1.y&&line.Bottom()<=r1.y,"insert line: horizontal, in the gap above the page");
+        c.scroll_=c.target_scroll_=r1.y;
+        Check(c.FileInsertPoint({450,50})==1,"insert point honours the scroll offset");
+        c.scroll_=c.target_scroll_=0;
+        c.Spread(true);
+        const auto p1=c.layout_[1].rect,p2=c.layout_[2].rect;const float mid=p1.y+p1.h*.5f-c.scroll_;
+        Check(c.FileInsertPoint({c.layout_[0].rect.x+10,c.layout_[0].rect.y+10-c.scroll_})==0,"spread: left of the cover inserts at the start");
+        Check(c.FileInsertPoint({p1.x+10,mid})==1,"spread: left half of a page inserts before it");
+        lumen::Rect gap;Check(c.FileInsertPoint({p1.Right()-10,mid},&gap)==2,"spread: right half of the left page lands between the pair");
+        Check(gap.h>gap.w&&std::abs(gap.x+gap.w*.5f-(p1.Right()+p2.x)*.5f)<.1f,"spread: vertical line in the middle of the pair");
+        Check(c.FileInsertPoint({p2.Right()-10,mid})==3,"spread: right half of the right page lands after the pair");
+    }
+    {
+        PdfCanvas g(PdfCanvas::View::Pages);g.request_tile=[](TileRequest){};
+        g.DocumentPages(std::vector<PageInfo>(7,{600,800,0,0}),32);g.Arrange({0,0,700,700});
+        Check(g.grid_columns_==3,"grid test needs three columns");
+        const auto p2=g.layout_[2].rect,p3=g.layout_[3].rect,p4=g.layout_[4].rect,p6=g.layout_[6].rect;
+        lumen::Rect line;
+        Check(g.FileInsertPoint({p4.x+10,p4.y+20})==4,"grid: left half inserts before the page");
+        Check(g.FileInsertPoint({p4.Right()-10,p4.y+20},&line)==5,"grid: right half inserts after the page");
+        Check(line.h>line.w&&std::abs(line.x+line.w*.5f-(p4.Right()+g.layout_[5].rect.x)*.5f)<.1f,"grid: vertical line between the two pages");
+        Check(g.FileInsertPoint({p2.Right()-10,p2.y+20},&line)==3&&std::abs(line.x+line.w*.5f-(p2.Right()+10))<.1f,"grid: row end draws the line to the right of the last page");
+        Check(g.FileInsertPoint({p3.x+10,p3.y+20},&line)==3&&std::abs(line.x+line.w*.5f-(p3.x-10))<.1f,"grid: row start draws the line to the left of the first page");
+        Check(g.FileInsertPoint({p6.Right()-10,p6.y+20})==7,"grid: right half of the last page appends");
+    }
+    {
+        PdfCanvas c;c.request_tile=[](TileRequest){};c.DocumentPages(std::vector<PageInfo>(3,{600,800,0,0}),33);c.Arrange({0,0,900,700});
+        int opened=0,inserted=-2;
+        c.files_dropped=[&](std::vector<fs::path>){++opened;};
+        c.files_insert=[&](std::vector<fs::path>,int before){inserted=before;};
+        c.OnFileDrop({L"a.pdf"});
+        Check(opened==1&&inserted==-2,"without a cursor position a drop falls back to opening");
+        c.OnFileDrag(true);Check(c.file_drag_,"entering the reading view arms the insert line");
+        c.file_insert_=2;c.OnFileDrag(false);Check(!c.file_drag_,"leaving disarms the insert line");
+        c.OnFileDrop({L"a.pdf"});
+        Check(inserted==2&&opened==1,"drop inserts at the last hovered position");
+        PdfCanvas thumbs(PdfCanvas::View::Thumbnails);thumbs.request_tile=[](TileRequest){};
+        thumbs.DocumentPages(std::vector<PageInfo>(3,{600,800,0,0}),34);thumbs.Arrange({0,0,200,700});
+        thumbs.files_insert=[&](std::vector<fs::path>,int){inserted=-9;};
+        thumbs.OnFileDrag(true);Check(!thumbs.file_drag_,"sidebar thumbnails never take over file drops");
+    }
+}
 // 朗读跟读高亮：保存 / 清除、不在视口时滚过去、已可见时不动、换文档清除。
 static void RunSpeechHighlight(){
     PdfCanvas c;c.request_tile=[](TileRequest){};int changed=-1;c.page_changed=[&](int p){changed=p;};
@@ -662,6 +718,32 @@ static void RunRotation(){
     c.Display(PdfCanvas::View::Pages);Check(c.layout_[0].rect.h>c.layout_[0].rect.w,"page grid shows true orientation");
     c.Display(PdfCanvas::View::Reading);Check(c.layout_[0].rect.w>c.layout_[0].rect.h,"reading view keeps rotation after grid");
     c.ViewRotation(0);Check(std::abs(c.layout_[0].rect.w-before.w)<.5f&&std::abs(c.layout_[0].rect.h-before.h)<.5f,"rotation back to 0 restores the original layout");
+    // 秒开占位图：临时瓦片到齐不撤、转正或完整瓦片到齐才撤；完整画面已在时不再盖；空闲释放只保留需要的瓦片。
+    {
+        PdfCanvas pc;std::vector<TileRequest> asks;pc.request_tile=[&](TileRequest t){asks.push_back(t);};
+        const std::vector<PageInfo> pages(3,{595,842,0,0});
+        pc.DocumentPages(pages,71);pc.Arrange({0,0,900,700});pc.GoTo(0);
+        Bitmap cover;cover.width=cover.height=2;cover.stride=8;cover.bgra.assign(16,200);
+        Bitmap px;px.width=px.height=1;px.stride=4;px.bgra.assign(4,255);
+        pc.Placeholder(0,cover);Check(pc.HasPlaceholder(0),"placeholder accepted");
+        std::vector<TileRequest> first;for(const auto& t:asks)if(t.key.page==0)first.push_back(t);
+        Check(!first.empty(),"page tiles requested");
+        for(const auto& t:first)pc.AcceptTile(t,px,true);
+        Check(pc.HasPlaceholder(0),"provisional tiles keep the placeholder");
+        pc.ConfirmTiles(0);Check(!pc.HasPlaceholder(0),"confirmed tiles release the placeholder");
+        pc.Placeholder(0,cover);Check(!pc.HasPlaceholder(0),"a complete page needs no placeholder");
+        asks.clear();pc.DocumentPages(pages,72);
+        std::vector<TileRequest> second;for(const auto& t:asks)if(t.key.page==0)second.push_back(t);
+        Check(!second.empty(),"new version re-requests tiles");
+        pc.Placeholder(0,cover);Check(pc.HasPlaceholder(0),"new version without tiles takes a placeholder");
+        for(const auto& t:second)pc.AcceptTile(t,px);
+        Check(!pc.HasPlaceholder(0),"complete tiles release the placeholder");
+        const auto tilesBefore=pc.tiles_.size();
+        pc.ReleaseHiddenTiles();
+        Check(!pc.tiles_.empty()&&pc.tiles_.size()<tilesBefore,"idle release drops stale tiles and keeps visible ones");
+        for(const auto& [key,tile]:pc.tiles_){(void)tile;Check(pc.wanted_.contains(key),"only wanted tiles survive idle release");}
+        pc.Placeholder(2,cover);pc.DropPlaceholders();Check(!pc.HasPlaceholder(2),"placeholders dropped on request");
+    }
     // 未排版（宽高为 0）的画布上缩放 / 适合宽度不能访问空布局（document_workspace 偶发崩溃的根因）。
     PdfCanvas hidden;hidden.request_tile=[](TileRequest){};hidden.DocumentPages({{600,800,0,0}},9);hidden.Arrange({0,0,0,0});
     Check(hidden.layout_.empty(),"zero-size canvas has no layout");
@@ -671,6 +753,6 @@ static void RunRotation(){
 };
 }
 int main(){
-    try{lumen::App app;lpdf::CanvasTestAccess::Run();std::cout<<"PASS canvas scroll, tools, direct editing, eight-way resize, view rotation, zoom box, magnifier and read-along highlight: "<<lpdf::canvasAssertions<<" assertions\n";}
+    try{lumen::App app;lpdf::CanvasTestAccess::Run();std::cout<<"PASS canvas scroll, tools, direct editing, eight-way resize, view rotation, zoom box, magnifier, read-along highlight and drag-insert positions: "<<lpdf::canvasAssertions<<" assertions\n";}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

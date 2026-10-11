@@ -7,6 +7,7 @@
 #include <lumen/Painter.h>
 #include <d2d1_3.h>
 #include <wrl/client.h>
+#include <cmath>
 #include <map>
 #include <set>
 #include <tuple>
@@ -43,8 +44,19 @@ public:
     void AcceptHighlight(HighlightRequest,std::vector<Quad>);
     std::function<void(HighlightRequest)> request_highlight;
     std::function<void(int,int)> delete_annotation;
-    void AcceptTile(TileRequest request,Bitmap bitmap);
+    // provisional：正文先行的临时画面（批注稍后补上），不能据此撤掉占位图。
+    void AcceptTile(TileRequest request,Bitmap bitmap,bool provisional=false);
     void FailTile(TileKey key);
+    // 秒开占位图：缓存的整页预览盖在该页上，直到本页当前版本的瓦片全部到齐且都不是临时画面为止；
+    // 布局、色调、瓦片重置或页面重排时一并丢弃。文档被编辑时由调用方 DropPlaceholders()。
+    void Placeholder(int page,Bitmap bitmap);
+    void DropPlaceholders();
+    // 空闲释放内存：只保留当前需要的瓦片（屏幕上可见区域、当前比例与版本，恢复窗口时立即可见），
+    // 其余瓦片、放大镜局部图与占位图全部丢弃；之后按需重新请求。
+    void ReleaseHiddenTiles();
+    // 正文先行补全后画面不变（临时画面就是最终画面）：把该页当前版本的临时瓦片转正，占位图随之可以撤掉。
+    void ConfirmTiles(int page);
+    bool HasPlaceholder(int page)const{return placeholders_.contains(page);}
     void AcceptTextLayer(int page,uint64_t generation,const std::vector<Annotation>& annotations);
     void AcceptSprite(SpriteRequest request,Sprite sprite);
     void GoTo(int page);
@@ -103,6 +115,13 @@ public:
     // 页面视图缩略图大小（Ctrl+滚轮）。
     void GridZoom(float factor);
     std::function<void(std::vector<fs::path>)> files_dropped;
+    // 拖入文件到阅读 / 批注 / 页面网格视图：悬停时在页与页之间显示插入线（连续阅读为横线，双页对开与网格为竖线），
+    // 松手后以 before（插到该页之前，0..页数）回调。按住 Shift 松手、或未设置本回调时仍走 files_dropped（新标签打开）。
+    // LUMEN 的 OnFileDrop 不带坐标，所以由 native_window 提供 HWND，画布自己用 GetCursorPos 换算光标位置。
+    std::function<void(std::vector<fs::path>,int)> files_insert;
+    std::function<void*()> native_window;
+    // 画布局部坐标 → 拖入文件的插入点（0..页数，-1 = 无页面）；line 返回插入线（内容坐标）。公开以便测试。
+    int FileInsertPoint(lumen::Point local,lumen::Rect* line=nullptr)const;
     std::function<void(int,Rect)> text_selection;
     // 阅读视图的文字选择：拖动时按文字流高亮，松手后保留；Ctrl+C 或右键复制。Alt 拖动为区域复制。
     // 可以跨页拖动（拖到上下边缘自动滚动）；双击选词，三击选段。
@@ -173,6 +192,8 @@ public:
     int SpeechPage()const noexcept{return speech_page_;}
     ViewState CurrentView()const;
     void RestoreView(ViewState state);
+    // 预设显示缩放（DPI/96）：画布首次绘制前也按真实清晰度请求图块，不先按 100% 白画一遍。只改缩放，不发请求。
+    void DisplayScale(float scale){if(std::isfinite(scale)&&scale>0)dpi_=scale;}
     void GoToPoint(int page,float y);
     // 手型工具（与 Acrobat 相同）：H 常驻，按住空格临时启用，中键拖动也可平移。拖动同时平移纵向与横向。
     void HandTool(bool on){hand_tool_=on;if(!on)panning_=false;Invalidate();}
@@ -209,12 +230,16 @@ protected:
     bool AcceptsFileDrop()const noexcept override{return true;}
     std::vector<std::wstring> FilterFileDrop(std::vector<std::wstring> paths)const override{return paths;}
     void OnFileDrop(std::vector<std::wstring>) override;
+    void OnFileDrag(bool over) override;
     bool ShowContextMenu(lumen::Point window_dip) override;
     bool PrefersDragOverPan()const noexcept override{return scrollbar_drag_||moving_.has_value()||page_drag_.active||tool_!=Tool::Select||view_==View::Pages||zoom_box_;}
 private:
     friend struct CanvasTestAccess;
     struct Layout {lumen::Rect rect;float scale{};std::wstring label;int row{-1};};
-    struct Tile {TileRequest request;Bitmap pixels;Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;};
+    struct Tile {TileRequest request;Bitmap pixels;Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;bool provisional{};};
+    struct Cover {Bitmap pixels;Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;};
+    std::map<int,Cover> placeholders_;
+    void DropCoverIfComplete(int page);   // 本页当前版本瓦片全部到齐且都不是临时画面时撤掉占位图
     // 拖动中的批注外观：跟随鼠标绘制，瓦片同步隐藏原位内容，落下后保留到新瓦片到达为止。
     struct Ghost {SpriteRequest request;Sprite sprite;Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;};
     struct Settle {int page{-1},id{-1};Rect to;uint64_t generation{};unsigned long long deadline{};};
@@ -284,6 +309,12 @@ private:
     void DrawPageTiles(lumen::Painter&,int page,bool& loading);
     void DrawGridChrome(lumen::Painter&,int page,const lumen::Rect& r,bool lifted)const;
     PageDrag page_drag_;
+    // —— 拖入文件的插入定位 ——
+    bool CanInsertFiles()const noexcept{return files_insert&&view_!=View::Thumbnails&&!presenting_&&!pages_.empty()&&layout_.size()==pages_.size();}
+    bool CursorLocal(lumen::Point& local)const;
+    void UpdateFileDrag();
+    void DrawFileInsert(lumen::Painter&)const;
+    bool file_drag_{};int file_insert_{-1};lumen::Rect file_line_{};
     std::vector<int> order_;            // 显示顺序（拖动中为预览顺序）；空 = 原顺序
     std::vector<lumen::Rect> shown_;    // 网格中每页的当前显示位置（内容坐标），缓动逼近 layout_
     std::vector<float> hover_mix_;      // 悬停描边淡入淡出
@@ -308,6 +339,7 @@ private:
     int RedactMarkAt(int page,Point p)const;
     bool highlight_fields_{true};
     std::optional<ViewState> pending_view_;
+    bool defer_requests_{};   // 为 true 时 RequestVisible 不发请求（见 Arrange / ApplyView）
     PageTone tone_{PageTone::Normal};
     bool spread_{},spread_cover_{true};
 

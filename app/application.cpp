@@ -4,6 +4,7 @@
 #include "app_log.h"
 #include "ui.h"
 #include "text_layout.h"
+#include "thumbnail_cache.h"
 #include <lumen/ScrollViewer.h>
 #include <lumen/ImageView.h>
 #include <lumen/TitleBar.h>
@@ -16,15 +17,54 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <psapi.h>
+#include <malloc.h>
 #include <algorithm>
 #include <numeric>
 #include <sstream>
 #include <fstream>
 #include <cmath>
 #include <ctime>
+#include <chrono>
 namespace lpdf {
 using namespace lumen;
 namespace {
+// 磁盘缓存身份：只给 PDF 源文件（转换所得的文档与转换器版本有关，不缓存）。
+std::wstring PdfIdentity(const fs::path& path){
+    return !path.empty()&&_wcsicmp(path.extension().c_str(),L".pdf")==0?thumbcache::FileIdentity(path):std::wstring{};
+}
+// 在引擎线程上载入源文件，前后各取一次身份，一致才认为内存文档就是这一版文件（读取期间被改写则本次不用缓存）。
+// 保存后不重新绑定（另存时可能加了密码），该文件下次打开时再绑定。
+template<class Load> void BindCache(Engine& e,const fs::path& path,Load&& load){
+    e.cacheIdentity.clear();const auto before=PdfIdentity(path);
+    load();
+    // 用密码打开的文档：页面画面不以明文落盘。
+    if(!before.empty()&&!e.document.OpenedWithPassword()&&PdfIdentity(path)==before)e.cacheIdentity=before;
+}
+// 主页“最近打开”缩略图的比例：夹在 360×300 以内。
+float RecentThumbScale(const PageInfo& first){
+    return std::clamp(std::min(360.0f/std::max(1.0f,first.width),300.0f/std::max(1.0f,first.height)),.05f,2.0f);
+}
+constexpr float PreviewLongSide=1536.0f;   // 秒开占位图的长边像素
+// 空闲释放内存的等待时间：{窗口最小化, 后台标签页}；LPDF_IDLE_RELEASE_SECONDS 统一覆盖（测试 / 诊断用）。
+std::pair<std::chrono::seconds,std::chrono::seconds> IdleThresholds(){
+    wchar_t text[16]{};
+    if(GetEnvironmentVariableW(L"LPDF_IDLE_RELEASE_SECONDS",text,16)){const auto v=std::chrono::seconds(std::max(1,_wtoi(text)));return {v,v};}
+    return {std::chrono::seconds(60),std::chrono::seconds(180)};
+}
+struct MemoryUse {double privateMb{},workingMb{};};
+MemoryUse ProcessMemory(){
+    PROCESS_MEMORY_COUNTERS_EX c{};c.cb=sizeof c;
+    if(!GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&c),sizeof c))return {};
+    return {static_cast<double>(c.PrivateUsage)/1048576.0,static_cast<double>(c.WorkingSetSize)/1048576.0};
+}
+std::wstring Mb(double value){wchar_t text[32]{};swprintf_s(text,L"%.0f",value);return text;}
+// 侧栏缩略图的缓存用途：页码、比例与裁剪区完全决定画面（上色调在缓存之后做）。
+std::wstring ThumbPurpose(const TileRequest& r){
+    wchar_t text[160]{};
+    swprintf_s(text,L"thumb:%d:%.4f:%.2f,%.2f,%.2f,%.2f:%d",r.key.page,r.scale,r.clip.x,r.clip.y,r.clip.w,r.clip.h,r.key.textLayer?1:0);
+    return text;
+}
 class DropColumn final:public Column{
 public:std::function<void(std::vector<fs::path>)> dropped;
 protected:
@@ -77,6 +117,7 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
     }
     window_.SetInterval(60,[this]{Backup();SavePosition();positions_.Save();});
     window_.SetInterval(1.5f,[this]{CheckExternalChange();});
+    window_.SetInterval(5,[this]{CheckIdle();});
     window_.SetInterval(1,[this]{
         for(auto it=retiredWorkers_.begin();it!=retiredWorkers_.end();){if(it->first->Finished()){std::error_code error;if(!it->second.empty())fs::remove(it->second,error);it=retiredWorkers_.erase(it);}else ++it;}
     });
@@ -184,6 +225,17 @@ Application::~Application(){
     try{SavePosition();CaptureDocument();SaveReferencePosition();positions_.Save();}catch(...){}
     alive_->store(false);if(cancel_)cancel_->store(true);if(searchCancel_)searchCancel_->store(true);++*generation_;++*referenceGeneration_;
     for(auto& doc:documents_)doc->worker->Stop();if(worker_)worker_->Stop();worker_.reset();activeDocument_.reset();
+    // 最近打开缩略图可能正在渲染大图纸（单页数秒）。先中止它，最多等 250 ms；若仍停在 MuPDF 不可中断的
+    // 阶段（例如 pdf_load_page 解析数万个批注），就不再等待：该线程只使用自己的预览 Document 和 Dispatcher
+    // （窗口关闭后 Post 直接返回 Closed，回调不会执行），不访问本对象；Worker 有意保留到进程结束，
+    // 由进程退出统一回收。否则主实例会在窗口消失后继续占用单实例锁，此时双击的 PDF 要等它退出。
+    if(cacheWorker_){cacheWorker_->Stop();cacheWorker_.reset();}   // 只做文件读取与 PNG 解码，等待很短
+    if(thumbWorker_){
+        thumbWorker_->Stop();
+        {std::lock_guard lock(previewAbort_->mutex);previewAbort_->stopped=true;if(previewAbort_->current)previewAbort_->current->Abort();}
+        if(thumbWorker_->WaitFinished(std::chrono::milliseconds(250)))thumbWorker_.reset();
+        else static_cast<void>(new std::shared_ptr<Worker>(std::move(thumbWorker_)));   // 有意不释放，见上
+    }
     for(auto& doc:documents_){doc->worker.reset();std::error_code error;if(!doc->recovery.empty())fs::remove(doc->recovery,error);}documents_.clear();
     for(auto& retired:retiredWorkers_){retired.first.reset();std::error_code error;if(!retired.second.empty())fs::remove(retired.second,error);}retiredWorkers_.clear();
 }
@@ -208,11 +260,14 @@ int Application::Run(const fs::path& initial,bool smoke,const fs::path& mergeFil
     if(smoke&&GetEnvironmentVariableW(L"LPDF_WORKSPACE_TEST",nullptr,0)){
         recoveryRoot_=fs::absolute(L"workspace-test-output/recovery");fs::create_directories(recoveryRoot_);recoveryFile_.clear();
     }
-    smoke_=smoke;LoadRecent();log::InstallCrashHandler();log::Info(L"启动 LumenPDF " LPDF_VERSION_W);window_.Show();ApplyIcon();
+    smoke_=smoke;if(smoke)thumbcache::SetRoot({});   // 冒烟测试不读写用户的缩略图缓存
+    LoadRecent();log::InstallCrashHandler();log::Info(L"启动 LumenPDF " LPDF_VERSION_W);
+    if(mergeFile.empty()&&!initial.empty()){ShowOpening(initial,false);SetBusy(false);}   // 双击 PDF 启动：首帧就是加载页，不先闪主页
+    window_.Show();ApplyIcon();
     if(!smoke_)RepairShell();
     ScheduleUpdateCheck();
     if(!mergeFile.empty())AcceptMerge(mergeFile);
-    else if(!initial.empty())window_.SetTimeout(.1f,[this,initial]{Open(initial);});
+    else if(!initial.empty())window_.Dispatcher().Post([this,initial]{Open(initial);});   // 不再等 0.1 s 计时器：消息循环一启动就开始打开
     else if(!smoke_&&!recoveryRoot_.empty()){
         std::error_code error;std::vector<std::pair<fs::file_time_type,fs::path>> backups;
         for(const auto& entry:fs::directory_iterator(recoveryRoot_,error))if(entry.path().extension()==L".pdf"){
@@ -431,30 +486,52 @@ void Application::Build(){
     recentView_->copy_path=[this](const fs::path& path){try{Clipboard(static_cast<HWND>(window_.NativeHandle()),path.wstring());status_->Text(L"已复制路径");}catch(const std::exception& e){Fail(ErrorText(e));}};
     recentView_->request_info=[this](const fs::path& path,int64_t opened){
         auto post=window_.Dispatcher();auto alive=alive_;
-        // 低优先级：只做存在性、大小与首页缩略图；用独立的 Document，不影响当前打开的文档。
-        worker_->Submit([this,post,alive,path,opened](Engine&){
+        // 低优先级：只做存在性、大小与首页缩略图；用独立的 Document 和独立线程，不影响、不阻塞当前打开的文档。
+        thumbWorker_->Submit([this,post,alive,path,opened,previews=previewAbort_](Engine&){
             if(!alive->load())return;
+            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
             RecentInfo info;std::error_code error;
             const auto status=fs::status(path,error);
             if(error||!fs::is_regular_file(status)){info.state=RecentInfo::State::Missing;}
             else{
                 info.state=RecentInfo::State::Present;info.bytes=fs::file_size(path,error);
-                if(FileKind(path)==InputFileKind::Pdf&&info.bytes<256ull*1024*1024){
+                // 磁盘缓存按“路径 + 大小 + 修改时间”命中：命中时不再打开文档（大图纸首页渲染要数秒 CPU）。
+                const auto identity=FileKind(path)==InputFileKind::Pdf?thumbcache::FileIdentity(path):std::wstring{};
+                const auto cacheKey=thumbcache::Key(identity,L"recent");
+                std::optional<thumbcache::Entry> cached;if(!cacheKey.empty())cached=thumbcache::Load(cacheKey);
+                if(cached){info.pages=cached->pages;info.locked=cached->locked;info.thumb=std::move(cached->bitmap);}
+                else if(FileKind(path)==InputFileKind::Pdf&&info.bytes<256ull*1024*1024){
+                    // 读取前后身份一致才写缓存（读取期间文件被改写则本次不存）；需要密码的只记标志，损坏的不存。
+                    const auto store=[&](const thumbcache::Entry& entry){if(!cacheKey.empty()&&thumbcache::FileIdentity(path)==identity)thumbcache::Store(cacheKey,entry);};
                     try{
-                        Document preview;preview.Open(path);
+                        Document preview;
+                        {std::lock_guard lock(previews->mutex);if(previews->stopped)return;previews->current=&preview;}
+                        // 声明在 preview 之后：先注销再销毁预览文档。
+                        struct Unregister{PreviewAbort& slot;~Unregister(){std::lock_guard lock(slot.mutex);slot.current=nullptr;}} unregister{*previews};
+                        preview.Open(path);
                         const auto meta=preview.Info();info.pages=static_cast<int>(meta.pages.size());
                         if(!meta.pages.empty()){
                             const auto& first=meta.pages.front();
-                            const float scale=std::clamp(std::min(360.0f/std::max(1.0f,first.width),300.0f/std::max(1.0f,first.height)),.05f,2.0f);
-                            info.thumb=preview.Render(0,scale);
+                            info.thumb=preview.Render(0,RecentThumbScale(first));
                         }
-                    }catch(const PasswordRequired&){info.locked=true;}
+                        store({info.thumb,info.pages,false});
+                    }catch(const PasswordRequired&){info.locked=true;store({{},0,true});}
+                    catch(const Cancelled&){return;}   // 退出时被中止：不再投递结果
                     catch(...){/* 损坏或暂不支持的文件：仅显示图标与大小。 */}
                 }
             }
+            if(!alive->load())return;
             post.Post([this,alive,path,opened,info=std::move(info)]()mutable{if(alive->load())recentView_->AcceptInfo(path,opened,std::move(info));});
         },false);
     };
+    // 打开中：文档还在后台解析/转换时占据阅读区，不再露出主页。
+    openingPane_=&root.Add<Column>();openingPane_->Grow();openingPane_->Spacing(14);
+    openingPane_->AlignMain(MainAlign::Center);openingPane_->AlignCross(CrossAlign::Center);openingPane_->Visible(false);
+    openingRing_=&openingPane_->Add<ProgressRing>();openingRing_->Box(44);
+    openingTitle_=&openingPane_->Add<Label>(L"",TextRole::BodyStrong);openingTitle_->MinSize({0,22});
+    openingBar_=&openingPane_->Add<ProgressBar>();openingBar_->AccessibleName(L"打开进度");Width(*openingBar_,320);openingBar_->Visible(false);
+    openingDetail_=&openingPane_->Add<Label>(L"",TextRole::Caption);openingDetail_->Secondary(true).MinSize({0,18});
+    Btn(*openingPane_,L"取消打开",[this]{if(busy_)RequestCancel();}).Glyph(icon::kClose).Margin(0,6);
     readPane_=&root.Add<Column>();readPane_->Grow();readPane_->Spacing(8);
     // 合并预览提示条：说明当前是临时预览，并提供保存与结束预览的入口。
     previewBar_=&readPane_->Add<Row>();previewBar_->Spacing(8);previewBar_->AlignCross(CrossAlign::Center);previewBar_->Padding(12,6);
@@ -652,6 +729,7 @@ void Application::Build(){
     status_=&footer.Add<Label>(L"文件仅在本机处理",TextRole::Caption).Grow().Secondary(true);
     cancelButton_=&Btn(footer,L"取消任务",[this]{RequestCancel();});
     auto& viewGroup=footer.Add<Row>();viewGroup.Spacing(8);viewGroup.AlignCross(CrossAlign::Center);viewGroup_=&viewGroup;
+    pageSize_=&viewGroup.Add<Label>(L"",TextRole::Caption);pageSize_->Secondary(true).MinSize({0,34});pageSize_->Margin(4,0);
     Btn(viewGroup,L"−",[this]{canvas_->Zoom(1/1.2f);}).AccessibleName(L"缩小页面").ToolTip(L"缩小  ·  Ctrl+-");
     // 中间的百分比本身就是按钮：显示当前缩放，点击弹出适合页面 / 适合宽度 / 常用比例。
     zoomButton_=&Btn(viewGroup,L"适合页面",[this]{ShowZoomMenu();});zoomButton_->AccessibleName(L"页面缩放比例").ToolTip(L"缩放比例 · 点击选择适合页面、适合宽度或常用比例  ·  Ctrl+滚轮缩放");
@@ -727,7 +805,7 @@ void Application::Mode(int mode){
     if((mode==2||mode==3)&&canvas_&&canvas_->HandTool())SetHand(false);
     for(int i=0;i<4;++i)static_cast<ui::Tab*>(modes_[i])->Active(i==mode);
     const bool reading=mode!=3&&loaded_&&!home_;
-    readPane_->Visible(reading);welcomePane_->Visible(mode!=3&&!reading);mergePane_->Visible(mode==3);tools_->Visible(reading);
+    readPane_->Visible(reading);welcomePane_->Visible(mode!=3&&!reading&&!opening_);openingPane_->Visible(mode!=3&&!reading&&opening_);mergePane_->Visible(mode==3);tools_->Visible(reading);
     readerTools_->Visible(mode==0);annotationTools_->Visible(mode==1);pageTools_->Visible(mode==2);viewGroup_->Visible(reading);homeButton_->Kind(home_&&mode!=3?ButtonKind::Standard:ButtonKind::Subtle);
     propViewport_->Visible(mode==1);if(previous!=mode){canvas_->Display(mode==2?PdfCanvas::View::Pages:PdfCanvas::View::Reading);if(loaded_)canvas_->GoTo(page_);}
     if(mode!=1)ChooseTool(Tool::Select);else if(previous!=mode)ChooseTool(currentTool_);
@@ -743,7 +821,7 @@ void Application::SetBusy(bool value,std::wstring caption){
     save_->Enabled(!value&&loaded_);properties_->Enabled(!value&&loaded_);
     canvas_->Editable(!value);thumbs_->Editable(!value);cancelButton_->Visible(value&&!mergeRunning_);
     const bool reading=mode_!=3&&loaded_&&!home_;
-    readPane_->Visible(reading);welcomePane_->Visible(mode_!=3&&!reading);tools_->Visible(reading);undo_->Visible(loaded_);redo_->Visible(loaded_);
+    readPane_->Visible(reading);welcomePane_->Visible(mode_!=3&&!reading&&!opening_);openingPane_->Visible(mode_!=3&&!reading&&opening_);tools_->Visible(reading);undo_->Visible(loaded_);redo_->Visible(loaded_);
     homeButton_->Visible(loaded_);viewGroup_->Visible(reading);homeButton_->Kind(home_&&mode_!=3?ButtonKind::Standard:ButtonKind::Subtle);
     header_->Visible(!readingMode_&&!presenting_);if(readingMode_||presenting_){tools_->Visible(false);sidebar_->Visible(false);}
     SyncDocumentTabs();
@@ -752,25 +830,67 @@ void Application::SetBusy(bool value,std::wstring caption){
 }
 void Application::Fail(std::wstring message){message=FriendlyConversionError(std::move(message));log::Error(message);SetBusy(false,L"操作未完成");window_.Alert(L"无法完成操作",message);}
 void Application::Task(std::wstring caption,std::function<void(Engine&,const Cancel&)> work,std::function<void()> done,std::function<void()> password,std::function<void(std::wstring)> failed,std::function<void()> cancelled){
-    if(busy_)return;
+    if(busy_){taskProgress_={};lazyAnnotations_=false;return;}
+    const bool lazy=std::exchange(lazyAnnotations_,false);
     cancel_=std::make_shared<std::atomic_bool>(false);auto token=cancel_;auto alive=alive_;auto post=window_.Dispatcher();int requested=page_;
     if(searchCancel_)searchCancel_->store(true);
     ++*generation_;SetBusy(true,caption+L"…");const bool keep=std::exchange(keepSearch_,false);
-    worker_->Submit([this,alive,post,token,work=std::move(work),done=std::move(done),password=std::move(password),failed=std::move(failed),cancelled=std::move(cancelled),requested,keep](Engine& e){
+    worker_->Submit([this,alive,post,token,work=std::move(work),done=std::move(done),password=std::move(password),failed=std::move(failed),cancelled=std::move(cancelled),requested,keep,lazy,progress=std::exchange(taskProgress_,{})](Engine& e){
         try{
             CheckCancel(token);work(e,token);
             DocumentInfo info;std::vector<Annotation> annotations;int p=0;
-            if(e.open){info=e.document.Info();p=std::clamp(requested,0,std::max(0,static_cast<int>(info.pages.size())-1));annotations=e.document.Annotations(p);}
-            post.Post([this,alive,info=std::move(info),annotations=std::move(annotations),p,done,keep]{if(!alive->load())return;keepSearch_=keep;Refresh(info,annotations,p);SetBusy(false,L"已完成");if(done)done();UpdateTitle();});
+            if(e.open){info=e.document.Info(progress);p=std::clamp(requested,0,std::max(0,static_cast<int>(info.pages.size())-1));ReportProgress(progress,ProgressStage::Complete);
+                // 打开时批注极多的页面不在这里读批注（要完整加载页面，数秒）：Refresh 后 Page() 发现批注为空，会放到 deferred 队列读取。
+                if(!(lazy&&e.document.SlowAnnotations(p)))annotations=e.document.Annotations(p);}
+            post.Post([this,alive,info=std::move(info),annotations=std::move(annotations),p,done,keep]{if(!alive->load())return;
+                // Refresh 与 done（打开时恢复阅读位置 / 适合页面）会先后改动缩放：期间的图块请求先攒着，结束后再提交，
+                // 被新缩放取消的请求在任务开头直接返回，不会先按旧缩放画一整页（大图纸上要 1–2 s）。
+                HoldTiles hold(*this);
+                keepSearch_=keep;Refresh(info,annotations,p);SetBusy(false,L"已完成");if(done)done();UpdateTitle();});
         }catch(const PasswordRequired&){
             post.Post([this,alive,password]{if(!alive->load())return;SetBusy(false);canvas_->DocumentPages(info_.pages,generation_->load());thumbs_->DocumentPages(info_.pages,generation_->load());canvas_->Selection(page_,annotations_,annotation_);if(password)password();else Fail(L"此 PDF 需要密码。请在合并列表中填写密码，或先单独打开。");});
         }catch(const Cancelled&){post.Post([this,alive,failed,cancelled]{if(alive->load()){SetBusy(false,L"任务已取消");canvas_->DocumentPages(info_.pages,generation_->load());thumbs_->DocumentPages(info_.pages,generation_->load());if(cancelled)cancelled();else if(failed)failed(L"任务已取消");}});}
         catch(const std::exception& ex){auto message=ErrorText(ex);post.Post([this,alive,message,failed]{if(alive->load()){canvas_->DocumentPages(info_.pages,generation_->load());thumbs_->DocumentPages(info_.pages,generation_->load());canvas_->Selection(page_,annotations_,annotation_);if(failed){SetBusy(false);failed(message);}else Fail(message);}});}
     });
 }
+// 拖入文件插入：Word / Excel / PPT / TXT / 图片先在引擎线程转成 PDF（与“插入文件”菜单同一条转换路径），
+// 全部转换成功后才改动文档，且多个文件合并为一步撤销；任何一步失败都不改文档，源文件始终不变。
+void Application::InsertDroppedFiles(std::vector<fs::path> files,int before){
+    if(!loaded_||home_||mode_==3||presenting_||files.empty())return;
+    if(textEditor_.Active()){FinishText(true,[this,files=std::move(files),before]()mutable{InsertDroppedFiles(std::move(files),before);});return;}
+    if(busy_){status_->Text(L"正在处理上一项操作，请稍后再拖入文件");return;}
+    std::vector<fs::path> accepted;std::wstring skipped;int skippedCount=0;
+    for(auto& file:files){
+        std::error_code ec;
+        if(!fs::is_regular_file(file,ec)||FileKind(file)==InputFileKind::Other){if(skippedCount++<3)skipped+=(skipped.empty()?L"":L"、")+file.filename().wstring();continue;}
+        accepted.push_back(std::move(file));
+    }
+    if(accepted.empty()){window_.Alert(L"无法插入",L"不支持的文件："+skipped+L"。\n支持 PDF、Word、Excel、PPT、TXT 和图片。");return;}
+    const int pages=static_cast<int>(info_.pages.size());
+    before=std::clamp(before,0,pages);
+    const std::wstring name=accepted.size()==1?accepted[0].filename().wstring():std::to_wstring(accepted.size())+L" 个文件";
+    Task(L"插入 "+name,
+        [accepted,after=before-1](Engine& e,const Cancel& c){
+            std::vector<fs::path> converted;converted.reserve(accepted.size());
+            for(const auto& file:accepted){CheckCancel(c);converted.push_back(e.converter.Convert(file,{},c).pdf);}
+            CheckCancel(c);e.document.InsertPdfs(after,converted);
+        },
+        [this,before,pages,name,skippedCount]{
+            const int total=static_cast<int>(info_.pages.size()),inserted=std::max(0,total-pages);
+            const int first=std::clamp(before,0,std::max(0,total-1));
+            if(mode_==2&&inserted>0){std::vector<int> picked;for(int i=0;i<inserted;++i)picked.push_back(first+i);canvas_->SelectedPages(picked);PageSelectionHint(picked.size());}
+            Page(first,true);
+            auto message=L"已插入 "+name+L"（"+std::to_wstring(inserted)+L" 页，从第 "+std::to_wstring(first+1)+L" 页起）  ·  Ctrl+Z 撤销";
+            if(skippedCount)message+=L"  ·  已跳过 "+std::to_wstring(skippedCount)+L" 个不支持的文件";
+            status_->Text(message);
+        },
+        [this]{SetBusy(false);window_.Alert(L"无法插入",L"拖入的 PDF 设有打开密码。请先单独打开并去除密码，再插入。");});
+}
 void Application::Refresh(DocumentInfo info,std::vector<Annotation> annotations,int p){
     info_=std::move(info);annotations_=std::move(annotations);page_=p;loaded_=!info_.pages.empty();
+    {const float scale=GetDpiForWindow(static_cast<HWND>(window_.NativeHandle()))/96.0f;canvas_->DisplayScale(scale);thumbs_->DisplayScale(scale);}
     canvas_->DocumentPages(info_.pages,generation_->load());thumbs_->DocumentPages(info_.pages,generation_->load());
+    if(info_.dirty)canvas_->DropPlaceholders();   // 占位图是磁盘上原版的画面，编辑后立即作废
     canvas_->Selection(page_,annotations_,annotation_);thumbs_->SelectedPages({page_});Select(page_,annotation_);
     RebuildOutline();
     if(sidePanel_==2)RequestAnnotationList();
@@ -804,14 +924,68 @@ void Application::Open(const fs::path& path,std::wstring password){
     if(busy_||window_.DialogActive()){OpenFiles({path});return;}
     if(textEditor_.Active()){FinishText(true,[this,path,password]{Open(path,password);});return;}
     CaptureDocument();
-    for(const auto& doc:documents_)if((!doc->source.empty()&&RecentFiles::SamePath(path,doc->source))||(!doc->restored.empty()&&RecentFiles::SamePath(path,doc->restored))){ActivateDocument(doc->id);return;}
-    if(!BeginDocument())return;const auto id=activeDocument_->id;
+    for(const auto& doc:documents_)if((!doc->source.empty()&&RecentFiles::SamePath(path,doc->source))||(!doc->restored.empty()&&RecentFiles::SamePath(path,doc->restored))){EndOpening();ActivateDocument(doc->id);SetBusy(busy_);return;}
+    if(!BeginDocument()){EndOpening();SetBusy(busy_);return;}const auto id=activeDocument_->id;
     const auto options=ConversionOptions{};const bool recovery=path.parent_path()==recoveryRoot_;
-    Task(L"打开 "+path.filename().wstring(),[path,password,options,recovery](Engine&e,const Cancel& c){
-        const auto converted=e.converter.Convert(path,options,c);CheckCancel(c);e.document.Open(converted.pdf,password);if(recovery)e.document.MarkDirty();e.open=true;
-    },[this,path,recovery]{source_=recovery?fs::path{}:path;restoredFile_=recovery?path:fs::path{};StampSource();if(!recovery)RememberRecent(path);annotation_=-1;name_->Text(recovery?L"恢复文档.pdf":path.filename().wstring());home_=false;Mode(0);if(recovery||!settings_.restorePosition||!RestorePosition()){if(settings_.defaultFit==1)canvas_->FitWidth();else canvas_->FitPage();Page(0,true);}UpdateTitle();if(pendingSplitMode_){const int split=pendingSplitMode_;pendingSplitMode_=0;SetSplit(split);}},
-    [this,path,id]{window_.Prompt(L"需要 PDF 密码",L"输入文档的打开密码。取消只关闭新标签，不影响其他文档。",[this,path,id](std::optional<std::wstring> p){window_.Dispatcher().Post([this,path,id,p]{if(!FindDocument(id))return;if(p){ActivateDocument(id);if(activeDocument_&&activeDocument_->id==id)Open(path,*p);}else{pendingSplitMode_=0;DropDocument(id);}});});},
-    [this,id](std::wstring error){DropDocument(id);pendingSplitMode_=0;Fail(error);},[this,id]{DropDocument(id);pendingSplitMode_=0;});
+    ShowOpening(path);if(!recovery)name_->Text(path.filename().wstring());   // 标签页直接显示文件名，而不是“新标签页”
+    // 进度从引擎线程上报：阶段变化立即投递，同阶段最多每 50 ms 投递一次，避免刷屏。
+    struct Throttle{std::mutex lock;std::chrono::steady_clock::time_point last{};int stage{-1};};
+    auto throttle=std::make_shared<Throttle>();auto post=window_.Dispatcher();auto alive=alive_;
+    ProgressSink ui=[this,post,alive,throttle,id](const OperationProgress& p){
+        {std::lock_guard guard(throttle->lock);const auto now=std::chrono::steady_clock::now();const int stage=static_cast<int>(p.stage);
+            if(stage==throttle->stage&&p.completed!=p.total&&now-throttle->last<std::chrono::milliseconds(50))return;
+            throttle->stage=stage;throttle->last=now;}
+        post.Post([this,alive,id,p]{if(alive->load()&&opening_&&activeDocument_&&activeDocument_->id==id)OpenProgress(p);});
+    };
+    taskProgress_=ui;lazyAnnotations_=true;openStarted_=std::chrono::steady_clock::now();firstPaintPending_=true;
+    Task(L"打开 "+path.filename().wstring(),[path,password,options,recovery,ui,identity=CacheIdentitySink()](Engine&e,const Cancel& c){
+        // 转换阶段只上报、不在回调里抛异常（转换内部可能处在 MuPDF 边界内）；读取阶段可在分块之间取消。
+        BindCache(e,recovery?fs::path{}:path,[&]{
+            const auto converted=e.converter.Convert(path,options,c,ui);CheckCancel(c);
+            const ProgressSink reading=[&ui,&c](const OperationProgress& p){CheckCancel(c);ui(p);};
+            e.document.Open(converted.pdf,password,reading);if(recovery)e.document.MarkDirty();e.open=true;
+        });
+        identity(e.cacheIdentity);
+    },[this,path,recovery]{EndOpening();log::Info(L"打开完成（文档就绪）："+std::to_wstring(OpenElapsedMs())+L" ms，"+std::to_wstring(info_.pages.size())+L" 页");source_=recovery?fs::path{}:path;restoredFile_=recovery?path:fs::path{};StampSource();if(!recovery)RememberRecent(path);annotation_=-1;name_->Text(recovery?L"恢复文档.pdf":path.filename().wstring());home_=false;Mode(0);if(recovery||!settings_.restorePosition||!RestorePosition()){if(settings_.defaultFit==1)canvas_->FitWidth();else canvas_->FitPage();Page(0,true);}UpdateTitle();if(!recovery)ShowPlaceholder();if(pendingSplitMode_){const int split=pendingSplitMode_;pendingSplitMode_=0;SetSplit(split);}},
+    [this,path,id]{if(openingRing_)openingRing_->Indeterminate(false);if(openingDetail_)openingDetail_->Text(L"此文档需要密码");window_.Prompt(L"需要 PDF 密码",L"输入文档的打开密码。取消只关闭新标签，不影响其他文档。",[this,path,id](std::optional<std::wstring> p){window_.Dispatcher().Post([this,path,id,p]{if(!FindDocument(id))return;if(p){ActivateDocument(id);if(activeDocument_&&activeDocument_->id==id)Open(path,*p);}else{pendingSplitMode_=0;EndOpening();firstPaintPending_=false;DropDocument(id);}});});},
+    [this,id](std::wstring error){EndOpening();firstPaintPending_=false;DropDocument(id);pendingSplitMode_=0;Fail(error);},[this,id]{EndOpening();firstPaintPending_=false;DropDocument(id);pendingSplitMode_=0;});
+}
+void Application::ShowOpening(const fs::path& path,bool animate){
+    opening_=true;
+    const bool recovery=!recoveryRoot_.empty()&&path.parent_path()==recoveryRoot_;
+    const bool convert=!recovery&&_wcsicmp(path.extension().c_str(),L".pdf")!=0;
+    if(openingTitle_)openingTitle_->Text(recovery?std::wstring(L"正在恢复文档…"):(convert?L"正在转换 ":L"正在打开 ")+path.filename().wstring()+L"…");
+    if(openingDetail_)openingDetail_->Text(convert?L"Word / Excel / PPT / 图片等文件需先转换为 PDF，可能需要几秒钟":L"大文件首次打开可能需要几秒钟");
+    if(openingRing_)openingRing_->Indeterminate(animate);
+    if(openingBar_){openingBar_->Value(0);openingBar_->Visible(false);}   // 有可度量的进度时才显示
+}
+void Application::OpenProgress(const OperationProgress& p){
+    if(!openingBar_||!openingDetail_)return;
+    auto mb=[](uint64_t bytes){wchar_t text[32]{};swprintf_s(text,L"%.1f",bytes/1048576.0);return std::wstring(text);};
+    auto bar=[this](float value){openingBar_->Visible(true);openingBar_->Value(std::clamp(value,0.0f,1.0f));};
+    // 进度条分段：读取文件 0–55%，解析 58%，页面信息 60–90%，准备首页 92%。只反映已完成的工作，不按时间估算。
+    switch(p.stage){
+    case ProgressStage::Reading:
+        if(p.total){bar(.55f*static_cast<float>(p.completed)/static_cast<float>(p.total));openingDetail_->Text(L"读取文件  "+mb(p.completed)+L" / "+mb(p.total)+L" MB");}
+        break;
+    case ProgressStage::OfficeConversion:
+        openingBar_->Visible(false);openingDetail_->Text(L"正在用 "+(p.backend.empty()?std::wstring(L"Office"):p.backend)+L" 转换为 PDF，完成前无法估算进度");
+        break;
+    case ProgressStage::TextLayout:case ProgressStage::ImageDecode:
+        openingBar_->Visible(false);openingDetail_->Text(L"正在转换为 PDF…");
+        break;
+    case ProgressStage::Validating:openingDetail_->Text(L"正在检查转换结果…");break;
+    case ProgressStage::Inspecting:
+        if(p.total){bar(.60f+.30f*static_cast<float>(p.completed)/static_cast<float>(p.total));openingDetail_->Text(L"读取页面信息  "+std::to_wstring(p.completed)+L" / "+std::to_wstring(p.total)+L" 页");}
+        else{bar(.58f);openingDetail_->Text(L"解析文档结构…");}
+        break;
+    case ProgressStage::Complete:bar(.92f);openingDetail_->Text(L"准备首页…");break;
+    default:break;
+    }
+}
+void Application::EndOpening(){
+    if(!opening_)return;opening_=false;
+    if(openingRing_)openingRing_->Indeterminate(false);   // 隐藏后停止旋转动画，避免空转重绘
 }
 void Application::ChooseOpen(){if(busy_)return;auto files=Pick(true);if(!files.empty())OpenFiles(std::move(files));}
 void Application::Save(bool as,std::function<void()> after){
@@ -822,7 +996,8 @@ void Application::Save(bool as,std::function<void()> after){
     if(path.empty())return;
     for(const auto& doc:documents_)if(doc!=activeDocument_&&!doc->source.empty()&&RecentFiles::SamePath(path,doc->source)){Fail(L"目标文件已在另一个标签页打开。请切换到那个标签保存，或另选文件名，避免覆盖另一份未保存修改。");return;}
     keepSearch_=true;
-    Task(L"保存 PDF",[path](Engine&e,const Cancel& c){e.document.Save(path,c);},[this,path,after]{source_=path;StampSource();RememberRecent(path);std::error_code error;if(!restoredFile_.empty()){fs::remove(restoredFile_,error);restoredFile_.clear();}if(!recoveryFile_.empty())fs::remove(recoveryFile_,error);name_->Text(path.filename().wstring());status_->Text(L"已保存："+path.wstring());if(save_)save_->Flash(StatusTone::Success);if(after)after();});
+    // 保存后不重新绑定缓存身份（另存时可能刚加了密码），该文件下次打开时再绑定。
+    Task(L"保存 PDF",[path,identity=CacheIdentitySink()](Engine&e,const Cancel& c){e.cacheIdentity.clear();identity({});e.document.Save(path,c);},[this,path,after]{source_=path;StampSource();RememberRecent(path);std::error_code error;if(!restoredFile_.empty()){fs::remove(restoredFile_,error);restoredFile_.clear();}if(!recoveryFile_.empty())fs::remove(recoveryFile_,error);name_->Text(path.filename().wstring());status_->Text(L"已保存："+path.wstring());if(save_)save_->Flash(StatusTone::Success);if(after)after();});
 }
 void Application::Page(int p,bool scroll){
     if(textEditor_.Active()&&p!=textPage_){FinishText(true,[this,p,scroll]{Page(p,scroll);});return;}
@@ -834,35 +1009,232 @@ void Application::Page(int p,bool scroll){
     if(page_==p&&!annotations_.empty())return;
     page_=p;annotation_=-1;annotations_.clear();canvas_->Selection(p,{});Select(p,-1);
     auto post=window_.Dispatcher();auto alive=alive_;auto gen=generation_->load();
-    worker_->Submit([this,post,alive,p,gen](Engine&e){
-        try{if(!e.open)return;auto a=e.document.Annotations(p);post.Post([this,alive,p,gen,a=std::move(a)]{if(alive->load()&&generation_->load()==gen&&page_==p){annotations_=a;canvas_->Selection(p,a);if(pendingSelect_&&pendingSelect_->first==p){const int id=pendingSelect_->second;pendingSelect_.reset();Select(p,id);canvas_->Selection(p,annotations_,annotation_);}}});}catch(...){}
+    LoadAnnotations(p,gen,false);
+}
+// 读取批注需要完整加载页面。批注极多的页面（SlowAnnotations）要数秒，放在高优先级队列会挡住首屏正文，
+// 所以改到 deferred 队列：主视图图块画完之后再读。
+void Application::LoadAnnotations(int p,uint64_t gen,bool deferred){
+    auto post=window_.Dispatcher();auto alive=alive_;
+    auto job=[this,post,alive,p,gen,deferred](Engine&e){
+        try{if(!e.open)return;
+            if(!deferred&&e.document.SlowAnnotations(p)){post.Post([this,alive,p,gen]{if(alive->load()&&generation_->load()==gen&&page_==p)LoadAnnotations(p,gen,true);});return;}
+            auto a=e.document.Annotations(p);post.Post([this,alive,p,gen,a=std::move(a)]{if(alive->load()&&generation_->load()==gen&&page_==p){annotations_=a;canvas_->Selection(p,a);if(pendingSelect_&&pendingSelect_->first==p){const int id=pendingSelect_->second;pendingSelect_.reset();Select(p,id);canvas_->Selection(p,annotations_,annotation_);}}});}catch(...){}
+    };
+    if(deferred)AfterFirstPaint(gen,std::move(job));else worker_->Submit(std::move(job));
+}
+// 推迟的任务（完整加载批注极多的页面，数秒且不可中断）要等主视图拿到本版本的第一块图块再交给 deferred 队列：
+// 那时视口内其余图块已经排在 render 队列里，自然先画完。新窗口首次布局可能慢于 Worker 的静止等待，单靠计时不够。
+// 收不到图块（最小化、渲染失败等）时 2 秒后照常放行。
+void Application::AfterFirstPaint(uint64_t gen,std::function<void(Engine&)> job){
+    if(generation_->load()!=gen)return;
+    if(paintedGeneration_==gen){worker_->SubmitDeferred(std::move(job));return;}
+    if(afterPaintGeneration_!=gen){afterPaintGeneration_=gen;afterPaint_.clear();
+        auto alive=alive_;window_.SetTimeout(2.f,[this,alive,gen]{if(alive->load())FirstPaint(gen);});}
+    afterPaint_.push_back(std::move(job));
+}
+void Application::ReleaseTiles(){
+    holdTiles_=false;auto held=std::move(heldTiles_);heldTiles_.clear();
+    if(!worker_)return;
+    for(auto& [background,job]:held){if(background)worker_->SubmitBackground(std::move(job));else worker_->Submit(std::move(job),false);}
+}
+std::function<void(const std::wstring&)> Application::CacheIdentitySink(){
+    const auto id=activeDocument_?activeDocument_->id:0;auto post=window_.Dispatcher();auto alive=alive_;
+    return [this,id,post,alive](const std::wstring& identity){
+        post.Post([this,id,alive,identity]{if(alive->load()&&id){if(identity.empty())cacheIds_.erase(id);else cacheIds_[id]=identity;}});
+    };
+}
+void Application::CheckIdle(){
+    if(closing_||documents_.empty())return;
+    static const auto thresholds=IdleThresholds();
+    const auto now=std::chrono::steady_clock::now();
+    const bool minimized=IsIconic(static_cast<HWND>(window_.NativeHandle()))!=0;
+    for(const auto& doc:documents_){
+        const bool active=doc==activeDocument_;
+        if(!(minimized||!active||home_)){doc->idleSince={};doc->memoryReleased=false;continue;}
+        if(doc->idleSince==std::chrono::steady_clock::time_point{})doc->idleSince=now;
+        if(doc->memoryReleased||now-doc->idleSince<(minimized?thresholds.first:thresholds.second))continue;
+        // 当前文档正在执行任务、打开、朗读或编辑文字时不打扰，下一轮再看。
+        if(active&&(busy_||opening_||aloud_.active||textEditor_.Active()))continue;
+        ReleaseIdle(doc,active);
+    }
+}
+void Application::ReleaseIdle(const std::shared_ptr<DocumentSession>& doc,bool active){
+    auto worker=active?worker_:doc->worker;if(!worker)return;
+    doc->memoryReleased=true;
+    if(active){canvas_->ReleaseHiddenTiles();thumbs_->ReleaseHiddenTiles();}
+    const auto id=doc->id;const auto title=active?name_->Text():doc->title;const auto before=ProcessMemory();
+    auto post=window_.Dispatcher();auto alive=alive_;
+    // 最低优先级：排在该文档所有正常工作之后。
+    worker->SubmitBackground([this,post,alive,id,title,before](Engine& e){
+        if(!alive->load()||!e.open)return;
+        Document::MemoryRelease result;
+        try{result=e.document.ReleaseMemory();}catch(...){return;}
+        _heapmin();   // 把空闲的堆块还给系统
+        post.Post([this,alive,id,title,before,result]{
+            if(!alive->load())return;
+            // 当前文档：正文先行的补全记录作废，重画出的临时画面可以再次补全（见 CompletePageLater）。
+            if(activeDocument_&&activeDocument_->id==id){completingGeneration_=0;completing_.clear();}
+            const auto after=ProcessMemory();
+            log::Info(L"空闲释放内存："+title+L"，显示列表 "+std::to_wstring(result.lists)+L"、页面 "+std::to_wstring(result.pages)+
+                (result.reopened?L"，已从内存副本重开":L"，有修改或撤销记录（保留已解析对象）")+
+                L"；进程私有 "+Mb(before.privateMb)+L" → "+Mb(after.privateMb)+L" MB，工作集 "+Mb(before.workingMb)+L" → "+Mb(after.workingMb)+L" MB");
+        });
     });
+}
+void Application::ShowPlaceholder(bool switching){
+    if(!loaded_||info_.dirty||!activeDocument_||page_<0||page_>=static_cast<int>(info_.pages.size()))return;
+    const int page=page_;const auto id=activeDocument_->id;const auto tone=canvas_->Tone();const auto started=std::chrono::steady_clock::now();
+    const auto identity=cacheIds_.find(id);if(identity==cacheIds_.end()||identity->second.empty()||!cacheWorker_)return;
+    auto post=window_.Dispatcher();auto alive=alive_;
+    // 在缓存线程上读盘、解码一张 PNG（几十毫秒），不经过引擎：此时 RequestVisible 已同步提交了首批图块，
+    // 引擎可能正在画一块数秒的整页（批注极多），排在引擎队列里就要等它画完。未修改由上面的 info_.dirty 保证。
+    cacheWorker_->Submit([this,post,alive,page,id,tone,switching,started,key=thumbcache::Key(identity->second,L"view:"+std::to_wstring(page))](Engine&){
+        if(!alive->load())return;
+        auto hit=thumbcache::Load(key);
+        if(!hit||hit->bitmap.bgra.empty())return;
+        auto bitmap=std::move(hit->bitmap);ApplyTone(tone,bitmap.bgra,bitmap.width,bitmap.height,bitmap.stride);
+        post.Post([this,alive,page,id,switching,started,bitmap=std::move(bitmap)]()mutable{
+            if(!alive->load()||!activeDocument_||activeDocument_->id!=id||!loaded_||info_.dirty)return;
+            canvas_->Placeholder(page,std::move(bitmap));
+            if(!canvas_->HasPlaceholder(page))return;
+            if(switching)log::Info(L"切换标签：占位图已显示，"+std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count())+L" ms（第 "+std::to_wstring(page+1)+L" 页）");
+            else log::Info(L"占位图已显示："+std::to_wstring(OpenElapsedMs())+L" ms（第 "+std::to_wstring(page+1)+L" 页）");
+        });
+    });
+}
+void Application::CachePreview(const fs::path& path,int page){
+    if(path.empty()||page<0||!thumbWorker_)return;
+    auto alive=alive_;
+    thumbWorker_->Submit([alive,path,page,previews=previewAbort_](Engine&){
+        if(!alive->load())return;
+        SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+        const auto identity=PdfIdentity(path);if(identity.empty())return;
+        const auto viewKey=thumbcache::Key(identity,L"view:"+std::to_wstring(page)),recentKey=thumbcache::Key(identity,L"recent");
+        const bool needView=!thumbcache::Load(viewKey),needRecent=!thumbcache::Load(recentKey);
+        if(!needView&&!needRecent)return;
+        try{
+            Document preview;
+            {std::lock_guard lock(previews->mutex);if(previews->stopped)return;previews->current=&preview;}
+            struct Unregister{PreviewAbort& slot;~Unregister(){std::lock_guard lock(slot.mutex);slot.current=nullptr;}} unregister{*previews};
+            preview.Open(path);
+            const auto meta=preview.Info();const int pages=static_cast<int>(meta.pages.size());
+            if(page>=pages)return;
+            Bitmap view,thumb;
+            if(needView){const auto& g=meta.pages[page];view=preview.Render(page,std::clamp(PreviewLongSide/std::max({1.0f,g.width,g.height}),.05f,4.0f));}
+            if(needRecent)thumb=preview.Render(0,RecentThumbScale(meta.pages.front()));
+            if(PdfIdentity(path)!=identity)return;   // 渲染期间文件被改写：不存
+            if(needView)thumbcache::Store(viewKey,{view,pages,false});
+            if(needRecent)thumbcache::Store(recentKey,{thumb,pages,false});
+            if(needView)log::Info(L"已缓存整页预览：第 "+std::to_wstring(page+1)+L" 页 "+std::to_wstring(view.width)+L"×"+std::to_wstring(view.height));
+        }catch(...){/* 需要密码、已中止或损坏：不缓存 */}
+    },false);
+}
+void Application::FirstPaint(uint64_t gen){
+    if(generation_->load()!=gen||paintedGeneration_==gen)return;
+    paintedGeneration_=gen;
+    if(afterPaintGeneration_==gen&&worker_)for(auto& job:afterPaint_)worker_->SubmitDeferred(std::move(job));
+    afterPaint_.clear();
+}
+// 正文先行的临时图块：每页每个版本只补全一次。补全后画面有变化（有可见批注 / 控件）就升一个版本重画，
+// 旧图块留作底图，所以只是批注“浮现”出来，不会闪白。
+void Application::CompletePageLater(int page,uint64_t gen){
+    if(!loaded_||generation_->load()!=gen)return;
+    if(completingGeneration_!=gen){completingGeneration_=gen;completing_.clear();}
+    if(!completing_.insert(page).second)return;
+    auto post=window_.Dispatcher();auto alive=alive_;auto generation=generation_;
+    AfterFirstPaint(gen,[this,post,alive,generation,page,gen](Engine&e){
+        if(!alive->load()||generation->load()!=gen||!e.open)return;
+        bool changed=false;const auto started=std::chrono::steady_clock::now();
+        try{changed=e.document.CompletePage(page);}catch(...){return;/* 补全失败时保留正文画面 */}
+        const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        post.Post([this,alive,gen,page,changed,ms]{
+            if(!alive->load())return;
+            log::Info(L"正文先行：第 "+std::to_wstring(page+1)+L" 页批注补全 "+std::to_wstring(ms)+L" ms，"+(changed?L"画面有变化（可见批注或透明组不同），重画":L"无可见批注，沿用正文画面"));
+            if(changed&&loaded_&&generation_->load()==gen)PagesCompleted();
+            else if(!changed&&loaded_&&generation_->load()==gen){canvas_->ConfirmTiles(page);thumbs_->ConfirmTiles(page);}});
+    });
+}
+void Application::PagesCompleted(){
+    ++*generation_;const auto gen=generation_->load();
+    canvas_->DocumentPages(info_.pages,gen);thumbs_->DocumentPages(info_.pages,gen);
+    canvas_->Selection(page_,annotations_,annotation_);thumbs_->SelectedPages({page_});
+    if(!hits_.empty())canvas_->SearchResults(hits_,hit_,false);
+    // 旧版本的批注请求回来时会因版本不符被丢弃，所以总是按新版本重读一次（页面已加载，很快）。
+    LoadAnnotations(page_,gen,false);
+}
+// 链接与表单字段同样要完整加载页面；正文先行的页面推迟到 deferred 队列（同 LoadAnnotations）。
+void Application::RequestLinks(PdfCanvas* c,int page,uint64_t gen,bool deferred){
+    auto alive=alive_;auto post=window_.Dispatcher();
+    auto job=[this,c,alive,post,page,gen,deferred](Engine& e){
+        if(!alive->load()||!e.open)return;
+        try{if(!deferred&&e.document.SlowAnnotations(page)){post.Post([this,c,alive,page,gen]{if(alive->load()&&generation_->load()==gen)RequestLinks(c,page,gen,true);});return;}}catch(...){}
+        std::vector<Link> links;std::vector<FormField> fields;
+        try{links=e.document.Links(page);}catch(...){/* 链接读取失败不影响阅读 */}
+        try{fields=e.document.FormFields(page);}catch(...){/* 表单字段读取失败时仅不可点击填写 */}
+        post.Post([c,alive,page,gen,links=std::move(links),fields=std::move(fields)]()mutable{if(alive->load())c->AcceptLinks(page,gen,std::move(links),std::move(fields));});
+    };
+    if(deferred)AfterFirstPaint(gen,std::move(job));else worker_->Submit(std::move(job),false);
 }
 void Application::Wire(PdfCanvas* c){
     auto alive=alive_;auto post=window_.Dispatcher();auto generation=generation_;
     struct LayerCache {std::mutex mutex;uint64_t generation{};std::map<int,std::shared_ptr<std::vector<Annotation>>> pages;};
     auto layers=std::make_shared<LayerCache>();
     c->request_tile=[this,c,alive,post,generation,layers](TileRequest request){
-        worker_->Submit([this,c,alive,post,generation,layers,request](Engine&e){
+        auto job=[this,c,alive,post,generation,layers,request](Engine&e){
             if(!alive->load()||generation->load()!=request.generation||(request.cancelled&&request.cancelled->load())||!e.open)return;
             try{
                 std::shared_ptr<std::vector<Annotation>> text;
-                if(request.key.textLayer){
+                // 正文先行的页面暂不读文字批注（要完整加载页面）；补全后升版本重画时再读。
+                if(request.key.textLayer&&!e.document.SlowAnnotations(request.key.page)){
                     std::lock_guard lock(layers->mutex);
                     if(layers->generation!=request.generation){layers->generation=request.generation;layers->pages.clear();}
                     auto& entry=layers->pages[request.key.page];
                     if(!entry)entry=std::make_shared<std::vector<Annotation>>(e.document.Annotations(request.key.page));
                     text=entry;
                 }
-                auto bitmap=e.document.Render(request.key.page,request.scale,request.clip,request.hiddenAnnotation,request.key.textLayer);
+                bool provisional=false;
+                // 侧栏缩略图走磁盘缓存：仅当内存文档与磁盘上这一版文件一致（未修改）时读写；缓存的是上色调之前的位图。
+                const auto cacheKey=c==thumbs_&&request.hiddenAnnotation<0&&!e.cacheIdentity.empty()&&!e.document.Dirty()?thumbcache::Key(e.cacheIdentity,ThumbPurpose(request)):std::wstring{};
+                Bitmap bitmap;bool cached=false;
+                if(!cacheKey.empty())if(auto hit=thumbcache::Load(cacheKey);hit&&!hit->bitmap.bgra.empty()){bitmap=std::move(hit->bitmap);cached=true;}
+                if(!cached){
+                    bitmap=e.document.Render(request.key.page,request.scale,request.clip,request.hiddenAnnotation,request.key.textLayer,false,&provisional);
+                    // 正文先行的临时画面不存。
+                    if(!cacheKey.empty()&&!provisional&&!(request.cancelled&&request.cancelled->load()))thumbcache::Store(cacheKey,{bitmap,0,false});
+                }
                 ApplyTone(request.tone,bitmap.bgra,bitmap.width,bitmap.height,bitmap.stride);
                 if(request.cancelled&&request.cancelled->load())return;
-                post.Post([c,alive,request,text,bitmap=std::move(bitmap)]()mutable{if(alive->load()){
+                post.Post([this,c,alive,generation,request,text,provisional,bitmap=std::move(bitmap)]()mutable{if(alive->load()){
                     if(text)c->AcceptTextLayer(request.key.page,request.generation,*text);
-                    c->AcceptTile(request,std::move(bitmap));
+                    c->AcceptTile(request,std::move(bitmap),provisional);
+                    if(c==canvas_)FirstPaint(request.generation);
+                    if(provisional)CompletePageLater(request.key.page,request.generation);
+                    if(c==canvas_&&firstPaintPending_&&loaded_&&generation->load()==request.generation){firstPaintPending_=false;const auto elapsed=OpenElapsedMs();log::Info(L"打开完成（首屏已显示）："+std::to_wstring(elapsed)+L" ms"+(provisional?L"（正文先行）":L""));
+                        if(elapsed>500&&!info_.dirty)CachePreview(source_,page_);}
                 }});
             }catch(const std::exception& ex){auto message=ErrorText(ex);post.Post([this,c,alive,request,generation,message]{if(alive->load()&&generation->load()==request.generation){c->FailTile(request.key);status_->Text(L"页面渲染失败："+message);}});}
-        },false);
+        };
+        // 主视图图块优先；侧栏缩略图排在最后（大图纸一张缩略图可达 1–2 s，不能挡在正文首屏前面）。
+        auto enqueue=[this,c](std::function<void(Engine&)> job){
+            if(holdTiles_){heldTiles_.emplace_back(c==thumbs_,std::move(job));return;}
+            if(c==thumbs_)worker_->SubmitBackground(std::move(job));else worker_->Submit(std::move(job),false);
+        };
+        // 侧栏缩略图先在缓存线程查磁盘缓存：命中直接显示，不占引擎；未命中再照常排队渲染（渲染后写入缓存）。
+        const auto id=activeDocument_?cacheIds_.find(activeDocument_->id):cacheIds_.end();
+        if(c==thumbs_&&cacheWorker_&&request.hiddenAnnotation<0&&!info_.dirty&&id!=cacheIds_.end()&&!id->second.empty()){
+            cacheWorker_->Submit([this,c,alive,post,request,job,enqueue,key=thumbcache::Key(id->second,ThumbPurpose(request))](Engine&){
+                if(!alive->load()||(request.cancelled&&request.cancelled->load()))return;
+                auto hit=thumbcache::Load(key);
+                if(hit&&!hit->bitmap.bgra.empty())ApplyTone(request.tone,hit->bitmap.bgra,hit->bitmap.width,hit->bitmap.height,hit->bitmap.stride);
+                post.Post([this,c,alive,request,job,enqueue,hit=std::move(hit)]()mutable{
+                    if(!alive->load())return;
+                    if(hit&&!hit->bitmap.bgra.empty())c->AcceptTile(request,std::move(hit->bitmap));
+                    else if(!(request.cancelled&&request.cancelled->load()))enqueue(std::move(job));
+                });
+            },true);
+            return;
+        }
+        enqueue(std::move(job));
     };
     c->page_changed=[this](int p){if(!switchingDocuments_)Page(p);};
     if(c==canvas_){
@@ -929,20 +1301,19 @@ void Application::Wire(PdfCanvas* c){
         return true;
     };
     c->files_dropped=[this](std::vector<fs::path> paths){if(mode_!=3)OpenFiles(std::move(paths));else Queue(std::move(paths));};
+    if(c==canvas_){   // 主画布：拖入文件 = 插入（Shift = 仍在新标签打开）；侧栏缩略图保持原行为
+        c->native_window=[this]{return window_.NativeHandle();};
+        // 在 OLE Drop 回调里不做事：投递到消息队列后再处理，资源管理器（拖动源）立即得到返回。
+        c->files_insert=[this,alive=alive_](std::vector<fs::path> paths,int before){
+            window_.Dispatcher().Post([this,alive,paths=std::move(paths),before]()mutable{if(alive->load())InsertDroppedFiles(std::move(paths),before);});
+        };
+    }
     c->text_selection=[this](int p,Rect r){Copy(p,r);};
     c->copy_selection=[this](PdfCanvas::TextSelection selection){CopySelection(selection);};
     c->selection_changed=[this](PdfCanvas::TextSelection selection){
         if(selection.page>=0&&!selection.quads.empty())status_->Text(L"已选中文字 · Ctrl+C 复制，右键可高亮或搜索");
     };
-    c->request_links=[this,c,alive,post](int page,uint64_t gen){
-        worker_->Submit([c,alive,post,page,gen](Engine& e){
-            if(!alive->load()||!e.open)return;
-            std::vector<Link> links;std::vector<FormField> fields;
-            try{links=e.document.Links(page);}catch(...){/* 链接读取失败不影响阅读 */}
-            try{fields=e.document.FormFields(page);}catch(...){/* 表单字段读取失败时仅不可点击填写 */}
-            post.Post([c,alive,page,gen,links=std::move(links),fields=std::move(fields)]()mutable{if(alive->load())c->AcceptLinks(page,gen,std::move(links),std::move(fields));});
-        },false);
-    };
+    c->request_links=[this,c](int page,uint64_t gen){RequestLinks(c,page,gen,false);};
     if(c==canvas_){
         c->activate_field=[this](int p,FormField f){FillField(p,f);};
         c->redact_add=[this](int p,Rect r){AddRedactions({{p,r}},L"区域");};
@@ -1460,7 +1831,7 @@ void Application::ShowMoreMenu(){
     menu.AddItem(L"加密或去除密码…",[this]{ShowSecurityDialog();}).Glyph(icon::kLock).Disabled(!doc);
     menu.AddItem(L"导出页面为 PNG 图片…",[this]{ExportImages();}).Glyph(icon::kImage).Disabled(!doc);
     menu.AddItem(L"导出全文为 TXT…",[this]{ExportText();}).Glyph(icon::kDownload).Disabled(!doc);
-    menu.AddItem(L"恢复到上次保存…",[this]{if(source_.empty())return;window_.Confirm(L"恢复到上次保存？",L"将放弃当前未保存的修改；原文件不会更改。",[this](bool yes){if(!yes)return;const auto path=source_;Task(L"恢复文件",[path](Engine& e,const Cancel& c){const auto converted=e.converter.Convert(path,{},c);e.document.Reload(converted.pdf);e.open=true;},[this]{StampSource();Page(0,true);});},L"恢复",L"取消");}).Disabled(!doc||source_.empty());
+    menu.AddItem(L"恢复到上次保存…",[this]{if(source_.empty())return;window_.Confirm(L"恢复到上次保存？",L"将放弃当前未保存的修改；原文件不会更改。",[this](bool yes){if(!yes)return;const auto path=source_;Task(L"恢复文件",[path,identity=CacheIdentitySink()](Engine& e,const Cancel& c){BindCache(e,path,[&]{const auto converted=e.converter.Convert(path,{},c);e.document.Reload(converted.pdf);e.open=true;});identity(e.cacheIdentity);},[this]{StampSource();Page(0,true);});},L"恢复",L"取消");}).Disabled(!doc||source_.empty());
     menu.AddItem(L"打印预览…",[this]{PrintOptions();}).Disabled(!doc);
     menu.AddItem(L"文档属性",[this]{DocumentProperties();}).Glyph(icon::kInfo).Disabled(!loaded_);
     menu.AddSeparator();
@@ -1997,11 +2368,39 @@ void Application::Hit(int direction){
     hitLabel_->Text(counter);status_->Text(L"“"+lastQuery_+L"” "+counter+L"  ·  回车 / F3 下一处，Shift+F3 上一处");
 }
 void Application::ShowPageNumber(int page){
-    pageBox_->Visible(loaded_);
+    pageBox_->Visible(loaded_);ShowPageSize(page);
     if(!loaded_){pageLabel_->Text(L"");return;}
     if(window_.Focused()!=pageBox_)pageBox_->Text(std::to_wstring(page+1));
     const auto label=static_cast<size_t>(page)<info_.labels.size()?info_.labels[page]:L"";
     pageLabel_->Text(L"/ "+std::to_wstring(info_.pages.size())+(label.empty()||label==std::to_wstring(page+1)?L"":L"  ["+label+L"]"));
+}
+// 纸张名称：按短边 / 长边比对常见规格，容差 max(2.5 mm, 长边 1%)（CAD 导出的 A0 常差几毫米）。
+static std::wstring PaperName(float shortMm,float longMm){
+    struct Paper{const wchar_t* name;float s,l;};
+    static constexpr Paper kPapers[]={
+        {L"A0",841,1189},{L"A1",594,841},{L"A2",420,594},{L"A3",297,420},{L"A4",210,297},{L"A5",148,210},{L"A6",105,148},
+        {L"B4",250,353},{L"B5",176,250},{L"B4 (JIS)",257,364},{L"B5 (JIS)",182,257},
+        {L"Letter",215.9f,279.4f},{L"Legal",215.9f,355.6f},{L"Tabloid",279.4f,431.8f},
+    };
+    for(const auto& paper:kPapers){const float tolerance=std::max(2.5f,paper.l*.01f);
+        if(std::abs(shortMm-paper.s)<=tolerance&&std::abs(longMm-paper.l)<=tolerance)return paper.name;}
+    return {};
+}
+void Application::ShowPageSize(int page){
+    if(!pageSize_)return;
+    if(!loaded_||page<0||static_cast<size_t>(page)>=info_.pages.size()){pageSize_->Text(L"");return;}
+    // PageInfo 是显示方向（已含 /Rotate）的裁剪框尺寸，单位 pt（1/72 英寸）。
+    const auto& info=info_.pages[static_cast<size_t>(page)];
+    const float w=info.width*25.4f/72.0f,h=info.height*25.4f/72.0f;
+    auto mm=[](float v){return std::to_wstring(static_cast<long>(std::lround(v)));};
+    const auto name=PaperName(std::min(w,h),std::max(w,h));
+    const std::wstring orientation=std::abs(w-h)<1?L"":(w>h?L" 横向":L" 纵向");
+    const auto text=(name.empty()?std::wstring{}:name+orientation+L" · ")+mm(w)+L" × "+mm(h)+L" mm";
+    if(pageSize_->Text()!=text){
+        pageSize_->Text(text);
+        wchar_t detail[96]{};swprintf_s(detail,L"当前页尺寸：%.1f × %.1f mm  ·  %.0f × %.0f pt  ·  %.2f × %.2f in",w,h,info.width,info.height,info.width/72.0f,info.height/72.0f);
+        pageSize_->ToolTip(detail);pageSize_->AccessibleName(L"当前页尺寸 "+text);
+    }
 }
 void Application::GoToPageText(){
     if(!loaded_)return;
@@ -2231,8 +2630,8 @@ void Application::ReloadFromDisk(uint64_t id,FileStamp stamp){
     if(!activeDocument_||activeDocument_->id!=id||source_.empty())return;
     if(busy_||textEditor_.Active()){pendingStamp_.reset();return;}   // 稍后的检查会再次发现
     const auto path=source_;const auto view=canvas_->CurrentView();
-    Task(L"重新载入 "+path.filename().wstring(),[path](Engine& e,const Cancel& c){
-        const auto converted=e.converter.Convert(path,{},c);CheckCancel(c);e.document.Reload(converted.pdf);e.open=true;
+    Task(L"重新载入 "+path.filename().wstring(),[path,identity=CacheIdentitySink()](Engine& e,const Cancel& c){
+        BindCache(e,path,[&]{const auto converted=e.converter.Convert(path,{},c);CheckCancel(c);e.document.Reload(converted.pdf);e.open=true;});identity(e.cacheIdentity);
     },[this,view]{
         StampSource();auto v=view;v.page=std::clamp(v.page,0,std::max(0,static_cast<int>(info_.pages.size())-1));
         canvas_->RestoreView(v);Page(v.page,false);thumbs_->GoTo(v.page);

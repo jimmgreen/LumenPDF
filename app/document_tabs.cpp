@@ -23,6 +23,7 @@ std::shared_ptr<Application::DocumentSession> Application::FindDocument(uint64_t
     for(const auto& doc:documents_)if(doc->id==id)return doc;return {};
 }
 void Application::CaptureDocument(){
+    canvas_->DropPlaceholders();   // 占位图属于当前文档的画面，切走即丢弃
     if(!activeDocument_)return;auto& s=*activeDocument_;
     s.worker=worker_;s.info=info_;s.annotations=annotations_;s.source=source_;s.recovery=recoveryFile_;s.restored=restoredFile_;
     s.preview=preview_;s.previewFiles=previewFiles_;s.title=name_->Text();s.view=canvas_->CurrentView();s.page=page_;s.annotation=annotation_;
@@ -56,6 +57,7 @@ void Application::ActivateDocument(uint64_t id){
     if(busy_||window_.DialogActive())return;
     auto target=FindDocument(id);if(!target)return;
     if(activeDocument_==target){home_=false;Mode(mode_==3?0:mode_);return;}
+    EndOpening();
     StopReading(true);   // 朗读跟随文档：切换标签即停止
     if(textEditor_.Active()){FinishText(true,[this,id]{ActivateDocument(id);});return;}
     SavePosition();CaptureDocument();SaveReferencePosition();
@@ -74,7 +76,7 @@ void Application::ActivateDocument(uint64_t id){
     hitLabel_->Text(hits_.empty()?L"":std::to_wstring(hits_.size())+L" 处");
     sideTabs_->SelectedIndex(s.side);SidePanel(s.side);canvas_->RestoreView(s.view);thumbs_->GoTo(s.page);ShowPageNumber(s.page);
     syncingTabs_=true;documentTabs_->SelectedId(std::to_wstring(id));syncingTabs_=false;
-    switchingDocuments_=false;Page(s.page,false);SetBusy(false,ContextHint());UpdateTitle();if(splitMode_)LoadReference();
+    switchingDocuments_=false;Page(s.page,false);SetBusy(false,ContextHint());UpdateTitle();ShowPlaceholder(true);if(splitMode_)LoadReference();
 }
 void Application::CycleDocument(int direction){
     if(busy_||window_.DialogActive()||!documentTabs_->TabCount())return;
@@ -103,6 +105,7 @@ void Application::DropDocument(uint64_t id){
         if(i+1<documentTabs_->TabCount())next=TabId(documentTabs_->Tab(i+1).id);else if(i)next=TabId(documentTabs_->Tab(i-1).id);break;
     }
     if(active&&doc->info.pages.empty()&&FindDocument(doc->returnTo))next=doc->returnTo;
+    if(active)EndOpening();
     if(active){SavePosition();CaptureDocument();if(searchCancel_)searchCancel_->store(true);++*generation_;switchingDocuments_=true;canvas_->DocumentPages({},generation_->load());thumbs_->DocumentPages({},generation_->load());switchingDocuments_=false;activeDocument_.reset();}
     if(referenceId_==id){SaveReferencePosition();referenceId_=0;++*referenceGeneration_;referenceCanvas_->DocumentPages({},referenceGeneration_->load());}
     doc->worker->Stop();retiredWorkers_.push_back({doc->worker,doc->recovery});

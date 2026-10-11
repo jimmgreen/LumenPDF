@@ -14,7 +14,10 @@
 #include <memory>
 #include "core/signature.h"
 #include <lumen/ProgressBar.h>
+#include <lumen/ProgressRing.h>
 #include <array>
+#include <chrono>
+#include <mutex>
 #include <map>
 #include <optional>
 #include <lumen/Window.h>
@@ -57,13 +60,37 @@ private:
     void RemoveQueueItem();
     void PageSelectionHint(size_t count);
     void Open(const fs::path&,std::wstring password={});
+    // 打开过程中显示加载页，代替主页（避免“先闪主页再出文档”）。
+    // animate：仅在打开任务运行时转圈。持续动画会饿死 WM_TIMER（SetTimeout 不触发），
+    // 所以启动首帧只显示静态加载页，等 Open() 真正开始后台任务再旋转。
+    void ShowOpening(const fs::path&,bool animate=true);
+    void EndOpening();
+    void OpenProgress(const OperationProgress&);   // 打开阶段进度（UI 线程）
+    void ShowPageSize(int page);                    // 状态栏：当前页纸张尺寸
     void ChooseOpen();
     void Save(bool as=true,std::function<void()> after={});
     void Guard(std::function<void()> action);
     void Task(std::wstring caption,std::function<void(Engine&,const Cancel&)> work,
               std::function<void()> done={},std::function<void()> password={},std::function<void(std::wstring)> failed={},std::function<void()> cancelled={});
     void Refresh(DocumentInfo,std::vector<Annotation>,int page);
+    // 拖入文件到阅读区：before = 插到该页之前（0..页数）。非 PDF 先在后台转换，全部成功后才一次性改动文档（一步撤销）。
+    void InsertDroppedFiles(std::vector<fs::path> files,int before);
     void Page(int,bool scroll=false);
+    void LoadAnnotations(int page,uint64_t generation,bool deferred);
+    void RequestLinks(PdfCanvas* canvas,int page,uint64_t generation,bool deferred);
+    void CompletePageLater(int page,uint64_t generation);
+    void PagesCompleted();
+    void AfterFirstPaint(uint64_t generation,std::function<void(Engine&)> job);
+    void FirstPaint(uint64_t generation);
+    // 秒开占位图：文档就绪后从磁盘缓存取当前页整页预览先盖上（见 PdfCanvas::Placeholder）。
+    void ShowPlaceholder(bool switching=false);   // switching：切换标签页（画布每次切换都会清空重画）
+    // 空闲释放内存：窗口最小化 60 s 或标签页在后台 3 min 后，释放该文档引擎的缓存（见 Document::ReleaseMemory）
+    // 和画布上不可见的瓦片；切回时按需重建。
+    void CheckIdle();
+    // 重文件首屏之后在缩略图线程用独立文档渲染当前页整页预览（及主页缩略图）存入缓存。
+    void CachePreview(const fs::path& path,int page);
+    void ReleaseTiles();
+    struct HoldTiles {Application& app;explicit HoldTiles(Application& a):app(a){app.holdTiles_=true;}~HoldTiles(){app.ReleaseTiles();}HoldTiles(const HoldTiles&)=delete;HoldTiles& operator=(const HoldTiles&)=delete;};
     void Select(int,int);
     void SetBusy(bool,std::wstring={});
     void Fail(std::wstring);
@@ -282,6 +309,19 @@ private:
     lumen::App app_;
     lumen::Window window_;
     std::shared_ptr<Worker> worker_;
+    // “最近打开”缩略图专用线程：不能和文档引擎共用 worker_，否则正在生成的缩略图
+    // （大图纸可达数秒，且无法抢占）会挡住刚双击的文档。
+    std::shared_ptr<Worker> thumbWorker_=std::make_shared<Worker>();
+    // 磁盘缓存读取线程：命中的侧栏缩略图不必排在文档引擎的队列后面（引擎可能正忙于正文或补全批注）。
+    std::shared_ptr<Worker> cacheWorker_=std::make_shared<Worker>();
+    // 各文档与磁盘文件一致时的缓存身份（引擎线程在打开 / 保存 / 重新载入后投递，先于 Refresh 到达）。
+    std::map<uint64_t,std::wstring> cacheIds_;
+    std::function<void(const std::wstring&)> CacheIdentitySink();
+    // 最近打开缩略图正在使用的预览文档：退出时在锁内对它调用 Document::Abort()（线程安全），
+    // 任务在销毁预览文档前先在锁内注销，因此 current 始终指向存活的对象。
+    struct PreviewAbort {std::mutex mutex;Document* current{};bool stopped{};};
+    std::shared_ptr<PreviewAbort> previewAbort_=std::make_shared<PreviewAbort>();
+    ProgressSink taskProgress_;   // 由 Open() 设置，Task() 取走：Info() 与首页阶段的进度
     struct DocumentSession {
         uint64_t id{},returnTo{};
         std::shared_ptr<Worker> worker;
@@ -295,13 +335,20 @@ private:
         SearchOptions searchOptions;
         int page{},annotation{-1},hit{-1},mode{},side{},layout{};
         bool hand{},hideAnnotations{};
+        // 空闲释放内存：进入闲置（后台标签 / 主页 / 窗口最小化）的时刻，以及本次闲置是否已释放。
+        std::chrono::steady_clock::time_point idleSince{};
+        bool memoryReleased{};
         PdfCanvas::ViewState view;
         std::vector<PdfCanvas::ViewState> back,forward;
         std::shared_ptr<std::atomic_bool> backupPending=std::make_shared<std::atomic_bool>(false);
     };
     std::vector<std::shared_ptr<DocumentSession>> documents_;
     std::shared_ptr<DocumentSession> activeDocument_;
+    void ReleaseIdle(const std::shared_ptr<DocumentSession>& doc,bool active);   // 见 CheckIdle
     std::set<uint64_t> formHinted_;
+    std::set<int> completing_;uint64_t completingGeneration_{};
+    uint64_t paintedGeneration_{~0ull},afterPaintGeneration_{~0ull};std::vector<std::function<void(Engine&)>> afterPaint_;
+    bool holdTiles_{};std::vector<std::pair<bool,std::function<void(Engine&)>>> heldTiles_;
     bool redacting_{};std::vector<RedactionMark> redactMarks_;uint64_t redactDoc_{};std::vector<PageInfo> redactGeometry_;
     std::vector<std::pair<std::shared_ptr<Worker>,fs::path>> retiredWorkers_;
     uint64_t nextDocumentId_{1},referenceId_{};
@@ -382,6 +429,15 @@ private:
     int mode_{},page_{},annotation_{-1},hit_{-1};
     bool busy_{},closing_{},loaded_{},queueUpdating_{},smoke_{};
     lumen::Column *welcomePane_{},*propEditor_{},*propEmpty_{};
+    lumen::Column* openingPane_{};
+    lumen::Label *openingTitle_{},*openingDetail_{};
+    lumen::ProgressRing* openingRing_{};
+    lumen::ProgressBar* openingBar_{};
+    lumen::Label* pageSize_{};
+    bool opening_{};
+    // 打开耗时诊断（写入运行日志）：文档就绪、首屏图块显示。
+    std::chrono::steady_clock::time_point openStarted_{};bool firstPaintPending_{};
+    long OpenElapsedMs()const{return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-openStarted_).count());}
     lumen::Control* propViewport_{};
     lumen::Button* imageRotate_{};
     lumen::Button *previewButton_{},*exportButton_{},*queueUp_{},*queueDown_{},*queueRemove_{};
@@ -433,6 +489,8 @@ private:
     bool home_{};
     lumen::Row* viewGroup_{};
     bool keepSearch_{};
+    // 下一次 Task 结束时，批注极多的当前页不同步读批注（仅打开文档时设置，见 Task）。
+    bool lazyAnnotations_{};
     lumen::TextBox *search_{},*content_{},*size_{},*opacity_{},*range_{},*password_{};
     lumen::ComboBox *encoding_{},*office_{};
     lumen::Column *fontGroup_{},*colorGroup_{},*strokeGroup_{},*fillGroup_{},*arrowGroup_{},*contentGroup_{};

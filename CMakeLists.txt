@@ -30,7 +30,7 @@ target_link_libraries(pdf_core PUBLIC
     "${MUPDF_LIBRARY_DIR}/libresources.lib" "${MUPDF_LIBRARY_DIR}/libharfbuzz.lib"
     "${MUPDF_LIBRARY_DIR}/libpkcs7.lib"
     crypt32 bcrypt ws2_32 ole32 oleaut32 shlwapi shell32 comdlg32 uuid dwrite gdiplus)
-lumen_add_executable(LumenPDF app/main.cpp app/canvas.cpp app/annotation_painter.cpp app/inline_editor.cpp app/text_format_bar.cpp app/application.cpp app/document_tabs.cpp app/annotation_tools.cpp app/signature_tools.cpp app/form_tools.cpp app/redaction_tools.cpp app/print_preview.cpp app/clipboard_image.cpp app/clipboard_tools.cpp app/view_rotation.cpp app/zoom_tools.cpp app/speech.cpp app/read_aloud.cpp app/merge_tools.cpp app/recent_files.cpp app/recent_view.cpp app/print_job.cpp app/shell_integration.cpp app/app_log.cpp app/app_settings.cpp app/update_core.cpp app/update_net.cpp app/update_install.cpp app/update_ui.cpp app/app.rc)
+lumen_add_executable(LumenPDF app/main.cpp app/canvas.cpp app/annotation_painter.cpp app/inline_editor.cpp app/text_format_bar.cpp app/application.cpp app/document_tabs.cpp app/annotation_tools.cpp app/signature_tools.cpp app/form_tools.cpp app/redaction_tools.cpp app/print_preview.cpp app/clipboard_image.cpp app/clipboard_tools.cpp app/view_rotation.cpp app/zoom_tools.cpp app/speech.cpp app/read_aloud.cpp app/merge_tools.cpp app/recent_files.cpp app/recent_view.cpp app/thumbnail_cache.cpp app/print_job.cpp app/shell_integration.cpp app/app_log.cpp app/app_settings.cpp app/update_core.cpp app/update_net.cpp app/update_install.cpp app/update_ui.cpp app/app.rc)
 target_link_libraries(LumenPDF PRIVATE pdf_core comctl32 uxtheme gdi32 sapi ole32 winhttp bcrypt)
 target_compile_definitions(LumenPDF PRIVATE LPDF_VERSION="${PROJECT_VERSION}" LPDF_VERSION_W=L"${PROJECT_VERSION}")
 # 生成链接映射：Release 无 PDB 时把崩溃日志里的“模块+偏移”对应到函数。
@@ -64,6 +64,12 @@ target_compile_definitions(recent_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 lumen_copy_runtime(recent_tests)
 add_test(NAME recent_home COMMAND recent_tests)
 set_tests_properties(recent_home PROPERTIES TIMEOUT 60)
+add_executable(thumbnail_cache_tests tests/thumbnail_cache_tests.cpp app/thumbnail_cache.cpp)
+target_link_libraries(thumbnail_cache_tests PRIVATE pdf_core)
+target_compile_options(thumbnail_cache_tests PRIVATE /W4 /permissive- /utf-8 /EHsc)
+target_compile_definitions(thumbnail_cache_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_test(NAME thumbnail_cache COMMAND thumbnail_cache_tests "${CMAKE_CURRENT_BINARY_DIR}/test-output/thumbnail-cache")
+set_tests_properties(thumbnail_cache PROPERTIES TIMEOUT 60)
 add_executable(annotation_tests tests/annotation_tests.cpp)
 target_link_libraries(annotation_tests PRIVATE pdf_core)
 target_compile_options(annotation_tests PRIVATE /W4 /permissive- /utf-8 /EHsc)

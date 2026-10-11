@@ -144,19 +144,33 @@ public:
     ~Document();
     Document(const Document&) = delete;
     Document& operator=(const Document&) = delete;
-    void Open(const fs::path& path, std::wstring_view password = {});
+    // progress（可选）：Reading 上报已读字节 / 总字节，Inspecting 上报结构解析。回调可抛出 Cancelled 以中止读取。
+    void Open(const fs::path& path, std::wstring_view password = {}, const ProgressSink& progress = {});
     void Reload(const fs::path& path); // Reopen with the current document password; failure leaves current state intact.
     void New();
     // 关闭当前文档并释放全部缓存；之后需要重新 Open/New。
     void Close();
     bool IsOpen() const;
-    DocumentInfo Info();
+    // 唯一可以从其他线程调用的成员：让正在别的线程上运行的 Open / Render 尽快以 Cancelled 结束
+    // （读取文件时逐块检查，录制与光栅化通过 MuPDF cookie 中止；pdf_load_page 本身不可中断，
+    // 返回后才生效）。此后的 Open / Render 也会直接抛出 Cancelled。不可撤销，只用于即将丢弃的文档。
+    void Abort() noexcept;
+    // progress（可选）：Inspecting 上报已读取几何信息的页数 / 总页数。
+    DocumentInfo Info(const ProgressSink& progress = {});
     DocumentMetadata Metadata();
     void SetMetadata(const DocumentMetadata& metadata);
     void SetPageLabels(int first,int style,std::wstring_view prefix,int start);
     // Tiles replay a cached per-page display list; the cache is dropped on every edit,
     // undo/redo and open, so results always match the current document.
-    Bitmap Render(int page, float scale, std::optional<Rect> clip = {},int hiddenAnnotation=-1,bool hideLumenText=false,bool hideAnnotations=false);
+    // provisional（可选）：传入表示调用方能接受“正文先行”的临时画面——批注极多的页面（SlowAnnotations）
+    // 先只录制正文，*provisional 置 true；调用方随后应在空闲时调用 CompletePage 并按其返回值重画。
+    // 不传则总是返回完整页面（遇到临时列表会先同步补全）。
+    Bitmap Render(int page, float scale, std::optional<Rect> clip = {},int hiddenAnnotation=-1,bool hideLumenText=false,bool hideAnnotations=false,bool* provisional=nullptr);
+    // 页面尚未加载且批注数达到阈值（2000）：加载它（批注解析与外观同步）可能要数秒。
+    bool SlowAnnotations(int page);
+    // 完整加载页面并核对该页的临时列表：批注 / 控件都不可见时转为正式列表并返回 false；
+    // 否则丢弃临时列表并返回 true（画面会变化，需要重画）。没有临时列表时只加载页面，返回 false。
+    bool CompletePage(int page);
     // 只绘制一个批注的当前外观，供拖动时在界面层实时跟随；不修改文档。
     Sprite RenderAnnotation(int page, int id, float scale);
     std::vector<Annotation> Annotations(int page);
@@ -203,11 +217,21 @@ public:
     void Reorder(const std::vector<int>& pages);
     void InsertBlank(int after);
     void InsertPdf(int after, const fs::path& source, std::wstring_view password = {});
+    // 一次插入多个 PDF（按给定顺序，插到第 after 页之后；-1 = 文档开头），整体只记一步撤销。
+    // 先把全部来源打开并校验，任何一个打不开 / 需要密码（PasswordRequired）都不会改动文档。
+    void InsertPdfs(int after, const std::vector<fs::path>& sources);
     void Undo();
     void Redo();
     void Save(const fs::path& destination,const Cancel& cancel = {},const ProgressSink& progress = {});
     void Snapshot(const fs::path& destination);
     void MarkDirty();
+    bool OpenedWithPassword() const;   // 打开时提供了密码（用户密码保护的文档）：其画面不得写入磁盘缓存
+    bool Dirty() const;      // 自打开 / 保存 / 重新载入以来是否有修改（撤销回原状也仍视为已修改）
+    // 空闲时释放内存（引擎线程调用）：丢弃显示列表、已加载页面与 MuPDF 资源缓存；文档干净（未修改、
+    // 无撤销 / 重做记录、由文件打开）时还从内存中的文件副本重新打开，释放已解析的全部 PDF 对象。
+    // 之后的渲染按需重建，画面不变；正文先行尚未补全的页面，CompletePage 仍会报告需要重画。
+    struct MemoryRelease { size_t lists{}, pages{}; bool reopened{}; };
+    MemoryRelease ReleaseMemory();
     void Extract(const std::vector<int>& pages, const fs::path& destination);
     // 另存一份加密（AES-256）或去除加密的副本；写入并校验成功后才替换目标，不改变当前文档的未保存状态。
     void ExportSecured(const fs::path& destination, const Security& security, const Cancel& cancel = {});

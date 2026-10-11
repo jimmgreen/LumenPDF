@@ -1,8 +1,11 @@
 #include "core/conversion.h"
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <fstream>
 #include <stdexcept>
+#include <string>
 #include <windows.h>
 #include <thread>
 using namespace lpdf;
@@ -33,6 +36,121 @@ int wmain(int argc,wchar_t** argv){
             Require(!word.empty()&&word.find(L"阅")!=std::wstring::npos&&std::wstring(L"栖间阅读空间").find(word)!=std::wstring::npos,"Chinese word snap");
         }
         auto raster=doc.Render(0,.6f);Require(raster.width>300&&!raster.bgra.empty(),"page render");
+        {   // Document::Abort：另一线程中止进行中的渲染（退出时取消“最近打开”缩略图）。
+            // 一页 40 万条短线：录制与光栅化需要数百毫秒，足以在中途中止。
+            const auto heavy=out/L"abort-heavy.pdf";
+            {
+                std::string body;body.reserve(9000000);
+                for(int i=0;i<400000;++i){const int x=(i*37)%580+10,y=(i*91)%580+10;body+=std::to_string(x)+" "+std::to_string(y)+" m "+std::to_string(x+7)+" "+std::to_string(y+5)+" l S\n";}
+                std::string pdf="%PDF-1.4\n";std::vector<size_t> offsets;
+                auto object=[&](const std::string& value){offsets.push_back(pdf.size());pdf+=std::to_string(offsets.size())+" 0 obj\n"+value+"\nendobj\n";};
+                object("<< /Type /Catalog /Pages 2 0 R >>");object("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+                object("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 4 0 R >>");
+                object("<< /Length "+std::to_string(body.size())+" >>\nstream\n"+body+"endstream");
+                const size_t xref=pdf.size();pdf+="xref\n0 5\n0000000000 65535 f \n";
+                for(const auto offset:offsets){char line[32]{};sprintf_s(line,"%010zu 00000 n \n",offset);pdf+=line;}
+                pdf+="trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n"+std::to_string(xref)+"\n%%EOF\n";
+                std::ofstream(heavy,std::ios::binary).write(pdf.data(),static_cast<std::streamsize>(pdf.size()));
+            }
+            using Clock=std::chrono::steady_clock;auto elapsed=[](Clock::time_point from){return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-from).count());};
+            Document reference;reference.Open(heavy);auto started=Clock::now();(void)reference.Render(0,1.0f);const auto fullMs=elapsed(started);
+            Document target;target.Open(heavy);
+            std::thread stopper([&target,fullMs]{Sleep(static_cast<DWORD>(std::max(5LL,fullMs/10)));target.Abort();});
+            bool cancelled=false;started=Clock::now();
+            try{(void)target.Render(0,1.0f);}catch(const Cancelled&){cancelled=true;}
+            const auto abortedMs=elapsed(started);stopper.join();
+            std::cout<<"abort: full render "<<fullMs<<" ms, aborted render returned after "<<abortedMs<<" ms"<<std::endl;
+            if(fullMs>=60){Require(cancelled,"abort interrupts a running render");Require(abortedMs<fullMs/2+30,"aborted render returns promptly");}
+            bool renderRefused=false;try{(void)target.Render(0,.25f);}catch(const Cancelled&){renderRefused=true;}Require(renderRefused,"render after abort is refused");
+            bool openRefused=false;try{target.Open(heavy);}catch(const Cancelled&){openRefused=true;}Require(openRefused,"open after abort is refused");
+            Require(reference.Render(0,.25f).width>100,"abort is per document");
+        }
+        {   // 正文先行：批注极多的页面先只录制正文（provisional），CompletePage 核对后转正或丢弃重画。
+            // 第 1 页：2000 个隐藏批注 → 临时画面即最终画面；第 2 页：再加一个可见的红框 → 需要重画；
+            // 第 3 页：资源里有混合模式而无 /Group → 完整加载后透明组判断不同 → 需要重画。
+            const auto slow=out/L"slow-annotations.pdf";
+            {
+                constexpr int kPages=3,kHidden=2000;
+                std::string pdf="%PDF-1.4\n";std::vector<size_t> offsets;
+                auto object=[&](int number,const std::string& value){if(static_cast<int>(offsets.size())<number)offsets.resize(static_cast<size_t>(number));offsets[static_cast<size_t>(number-1)]=pdf.size();pdf+=std::to_string(number)+" 0 obj\n"+value+"\nendobj\n";};
+                const std::string body="0 0 1 rg 100 100 300 300 re f\n";
+                object(1,"<< /Type /Catalog /Pages 2 0 R >>");
+                object(2,"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>");
+                object(6,"<< /Length "+std::to_string(body.size())+" >>\nstream\n"+body+"endstream");
+                int next=7;
+                for(int page=0;page<kPages;++page){
+                    std::string annots="[";
+                    for(int i=0;i<kHidden;++i){const int x=(i*13)%500+20,y=(i*29)%500+20;
+                        object(next,"<< /Type /Annot /Subtype /Square /F 2 /C [0 1 0] /Rect ["+std::to_string(x)+" "+std::to_string(y)+" "+std::to_string(x+20)+" "+std::to_string(y+20)+"] >>");annots+=std::to_string(next++)+" 0 R ";}
+                    if(page==1){object(next,"<< /Type /Annot /Subtype /Square /F 4 /C [1 0 0] /BS << /W 6 >> /Rect [150 150 350 350] >>");annots+=std::to_string(next++)+" 0 R ";}
+                    annots+="]";
+                    const std::string resources=page==2?" /Resources << /ExtGState << /GS0 << /BM /Multiply >> >> >>":"";
+                    object(3+page,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 6 0 R"+resources+" /Annots "+annots+" >>");
+                }
+                const size_t xref=pdf.size();pdf+="xref\n0 "+std::to_string(offsets.size()+1)+"\n0000000000 65535 f \n";
+                for(const auto offset:offsets){char line[32]{};sprintf_s(line,"%010zu 00000 n \n",offset);pdf+=line;}
+                pdf+="trailer\n<< /Size "+std::to_string(offsets.size()+1)+" /Root 1 0 R >>\nstartxref\n"+std::to_string(xref)+"\n%%EOF\n";
+                std::ofstream(slow,std::ios::binary).write(pdf.data(),static_cast<std::streamsize>(pdf.size()));
+            }
+            Document complete;complete.Open(slow);
+            std::vector<Bitmap> full;for(int p=0;p<3;++p)full.push_back(complete.Render(p,.5f));
+            Require(full[0].bgra!=full[1].bgra,"visible annotation changes the page");
+            Document fast;fast.Open(slow);
+            Require(fast.SlowAnnotations(0)&&fast.SlowAnnotations(1)&&fast.SlowAnnotations(2),"slow annotation pages detected");
+            bool provisional=false;
+            auto first=fast.Render(0,.5f,{},-1,false,false,&provisional);
+            Require(provisional,"slow page renders content first");Require(first.bgra==full[0].bgra,"content-first matches hidden annotations");
+            auto second=fast.Render(1,.5f,{},-1,true,false,&provisional);
+            Require(provisional,"content first with text layer");Require(second.bgra!=full[1].bgra,"content-first omits annotations");
+            Require(fast.SlowAnnotations(1),"content-first does not load the page");
+            Require(!fast.CompletePage(0),"invisible annotations keep the content list");Require(!fast.SlowAnnotations(0),"completed page is loaded");
+            first=fast.Render(0,.5f,{},-1,false,false,&provisional);Require(!provisional&&first.bgra==full[0].bgra,"promoted list is final");
+            (void)fast.Render(1,.5f,{},-1,false,false,&provisional);Require(provisional,"second variant also provisional");
+            Require(fast.CompletePage(1),"visible annotation requires repaint");
+            second=fast.Render(1,.5f,{},-1,false,false,&provisional);Require(!provisional&&second.bgra==full[1].bgra,"repaint shows annotations");
+            (void)fast.Render(2,.5f,{},-1,false,false,&provisional);Require(provisional,"blend page content first");
+            Require(fast.CompletePage(2),"transparency mismatch requires repaint");
+            const auto third=fast.Render(2,.5f,{},-1,false,false,&provisional);Require(!provisional&&third.bgra==full[2].bgra,"blend page final render");
+            Document sync;sync.Open(slow);
+            (void)sync.Render(1,.5f,{},-1,false,false,&provisional);Require(provisional,"provisional before synchronous completion");
+            Require(sync.Render(1,.5f).bgra==full[1].bgra,"callers without provisional always get the complete page");
+            Document hidden;hidden.Open(slow);
+            (void)hidden.Render(1,.5f,{},-1,false,true,&provisional);Require(!provisional,"hide-annotations view is never provisional");
+            Document edited;edited.Open(slow);
+            (void)edited.Render(1,.5f,{},-1,false,false,&provisional);Require(provisional,"provisional before edit");
+            edited.AddAnnotation(0,Tool::Rectangle,{50,50,40,40});
+            Require(edited.Render(1,.5f).bgra==full[1].bgra,"edit drops provisional lists");
+            std::cout<<"content-first: ok"<<std::endl;
+        }
+        {   // 空闲释放内存：干净文档从内存副本重开且画面、批注不变；已修改文档保留编辑与撤销；
+            // 正文先行尚未补全的页面，释放后补全仍报告需要重画。
+            const auto slow=out/L"slow-annotations.pdf";
+            Document reference;reference.Open(slow);
+            std::vector<Bitmap> full;for(int p=0;p<2;++p)full.push_back(reference.Render(p,.5f));
+            bool provisional=false;
+            Document idle;idle.Open(slow);
+            const auto before=idle.Render(1,.5f);const auto annotations=idle.Annotations(1).size();
+            auto released=idle.ReleaseMemory();
+            Require(released.reopened&&released.lists>=1&&released.pages>=1,"clean document reopens from its memory copy");
+            Require(idle.Render(1,.5f).bgra==before.bgra&&idle.Annotations(1).size()==annotations&&!idle.Dirty(),"release keeps page and annotations");
+            Require(idle.ReleaseMemory().reopened,"release can repeat");
+            Document lazy;lazy.Open(slow);
+            (void)lazy.Render(1,.5f,{},-1,false,false,&provisional);Require(provisional,"provisional before release");
+            lazy.ReleaseMemory();
+            Require(lazy.CompletePage(1),"released provisional page still asks for a repaint");
+            const auto repaint=lazy.Render(1,.5f,{},-1,false,false,&provisional);
+            Require(!provisional&&repaint.bgra==full[1].bgra,"repaint after release is complete");
+            Require(!lazy.CompletePage(1),"repaint requested only once");
+            Document edited;edited.Open(slow);
+            edited.AddAnnotation(0,Tool::Rectangle,{50,50,40,40});
+            const auto changed=edited.Render(0,.5f);Require(changed.bgra!=full[0].bgra,"edit visible");
+            released=edited.ReleaseMemory();
+            Require(!released.reopened&&edited.Dirty(),"modified document is never reopened");
+            Require(edited.Render(0,.5f).bgra==changed.bgra,"edits survive release");
+            edited.Undo();Require(edited.Render(0,.5f).bgra==full[0].bgra,"undo still works after release");
+            Require(!edited.ReleaseMemory().reopened,"document with redo history is never reopened");
+            std::cout<<"idle release: ok"<<std::endl;
+        }
         doc.AddAnnotation(0,Tool::Text,{50,160,260,60},L"新增中文批注：你好世界");
         doc.AddAnnotation(0,Tool::Note,{330,100,24,24},L"请确认材料。");
         doc.AddAnnotation(0,Tool::Rectangle,{50,250,200,50});
@@ -123,6 +241,25 @@ int wmain(int argc,wchar_t** argv){
         bool failed=false;try{doc.Save(out/L"missing-directory"/L"file.pdf");}catch(...){failed=true;}
         Require(failed&&ReadBytes(annotated)==sentinel,"failed save changed source");
         const auto fixtures=fs::path(__FILE__).parent_path()/L"fixtures";
+        // 拖入文件插入：多个来源一次插入并只记一步撤销；可插到开头 / 末尾；带密码的来源不改动文档。
+        {
+            Document target;target.New();target.InsertBlank(0);target.InsertBlank(1);
+            const size_t base=target.Info().pages.size();
+            size_t extra=0;for(const auto& p:{textPdf,imagePdf}){Document s;s.Open(p);extra+=s.Info().pages.size();}
+            target.InsertPdfs(1,{textPdf,imagePdf});
+            Require(target.Info().pages.size()==base+extra,"InsertPdfs page count");
+            target.Undo();Require(target.Info().pages.size()==base,"InsertPdfs must be a single undo step");
+            target.Redo();Require(target.Info().pages.size()==base+extra,"InsertPdfs redo");
+            target.Undo();
+            target.InsertPdfs(-1,{annotated});
+            Require(target.Text(0).find(L"你好世界")!=std::wstring::npos,"InsertPdfs at the beginning");
+            target.InsertPdfs(static_cast<int>(target.Info().pages.size())-1,{annotated});
+            Require(target.Text(static_cast<int>(target.Info().pages.size())-1).find(L"你好世界")!=std::wstring::npos,"InsertPdfs at the end");
+            const auto count=target.Info().pages.size();
+            bool lockedSource=false;
+            try{target.InsertPdfs(0,{annotated,fixtures/L"password.pdf"});}catch(const PasswordRequired&){lockedSource=true;}
+            Require(lockedSource&&target.Info().pages.size()==count,"a password-protected source must not change the document");
+        }
         Document locked;bool passwordNeeded=false;
         try{locked.Open(fixtures/L"password.pdf");}catch(const PasswordRequired&){passwordNeeded=true;}
         Require(passwordNeeded,"encrypted PDF did not require password");locked.Open(fixtures/L"password.pdf",L"reader");

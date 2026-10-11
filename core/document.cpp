@@ -7,6 +7,8 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <climits>
 #include <utility>
 #include <cmath>
@@ -14,7 +16,9 @@
 #include <optional>
 #include <cstring>
 #include <list>
+#include <fstream>
 #include <map>
+#include <set>
 #include <set>
 #include <unordered_map>
 #include <numeric>
@@ -55,6 +59,23 @@ fz_font* ChineseFallback(fz_context* ctx,int script,int,int,int bold,int italic)
     return WindowsSystemFont(ctx,"Microsoft YaHei",bold,italic,0);
 }
 
+// Same limits and errors as ReadBytes, read in 1 MiB chunks so a slow disk or network
+// share reports progress (and the sink can throw Cancelled between chunks).
+std::vector<unsigned char> ReadBytesReporting(const fs::path& path,const ProgressSink& progress){
+    std::ifstream input(path,std::ios::binary|std::ios::ate);
+    if(!input)throw std::runtime_error("Cannot open file: "+Utf8(path.wstring()));
+    const auto end=input.tellg();
+    if(end<0||end>1024LL*1024*1024)throw std::runtime_error("File exceeds the 1 GiB input limit");
+    const auto total=static_cast<size_t>(end);std::vector<unsigned char> data(total);input.seekg(0);
+    constexpr size_t kChunk=1u<<20;size_t done=0;
+    ReportProgress(progress,ProgressStage::Reading,0,total);
+    while(done<total){
+        const size_t n=std::min(kChunk,total-done);
+        if(!input.read(reinterpret_cast<char*>(data.data()+done),static_cast<std::streamsize>(n)))throw std::runtime_error("Cannot read the complete file");
+        done+=n;ReportProgress(progress,ProgressStage::Reading,done,total);
+    }
+    return data;
+}
 template<class T, void(*Drop)(fz_context*,T*)> struct Held {
     fz_context* ctx{}; T* p{};
     Held(fz_context* c, T* v=nullptr) : ctx(c), p(v) {}
@@ -244,11 +265,40 @@ struct Document::Impl {
     // single worker thread that owns this document.
     struct ListKey {int page;int hidden;bool hideText;bool operator==(const ListKey&)const=default;};
     struct ListKeyHash {size_t operator()(const ListKey& k)const noexcept{return (static_cast<size_t>(k.page)*1000003u)^(static_cast<size_t>(k.hidden+1)*31u)^static_cast<size_t>(k.hideText?1u:0u);}};
-    struct ListEntry {fz_display_list* list{};fz_rect bounds{};bool incomplete{};};
+    // provisional：正文先行录制的“仅正文”列表（见 SlowAnnotations），CompletePage 核对后转正或丢弃。
+    struct ListEntry {fz_display_list* list{};fz_rect bounds{};bool incomplete{};bool provisional{};int transparency{};int overprint{};};
     std::list<ListKey> listOrder;
     std::unordered_map<ListKey,std::pair<ListEntry,std::list<ListKey>::iterator>,ListKeyHash> lists;
     std::vector<std::optional<PageInfo>> geometry;
     static constexpr size_t kMaxLists=48;
+    // Recently loaded pages, most recent first. pdf_load_page re-reads every annotation
+    // (a CAD export with 45k annotations takes ~2.5 s per load), and Annotations(),
+    // display-list recording, forms and text selection each load the same page again.
+    // Same lifetime rule as the display lists: dropped by Invalidate() on every mutation.
+    std::list<std::pair<int,pdf_page*>> pages;
+    static constexpr size_t kMaxPages=4;
+    // ReleaseMemory 丢弃时仍是临时（仅正文）列表的页面：之后 CompletePage 报告需要重画一次，
+    // 否则调用方手里的临时画面再也等不到补全。编辑 / 打开（Invalidate）时清空。
+    std::set<int> releasedProvisional;
+    // Abort()：唯一的跨线程入口。进行中的录制 / 光栅化登记自己的 cookie，Abort 在锁内把它的
+    // abort 置 1（MuPDF 约定的用法：另一线程写 cookie->abort，渲染循环读取后停止）。
+    std::atomic_bool aborted{};
+    std::mutex cookieMutex;
+    fz_cookie* activeCookie{};
+    void CheckAbort()const{if(aborted.load(std::memory_order_acquire))throw Cancelled{};}
+    struct CookieScope {
+        Impl& d;
+        CookieScope(Impl& owner,fz_cookie& cookie):d(owner){std::lock_guard lock(d.cookieMutex);d.activeCookie=&cookie;if(d.aborted.load())cookie.abort=1;}
+        ~CookieScope(){std::lock_guard lock(d.cookieMutex);d.activeCookie=nullptr;}
+        CookieScope(const CookieScope&)=delete;
+        CookieScope& operator=(const CookieScope&)=delete;
+    };
+    // 中止时 MuPDF 可能停止并返回，也可能抛出 FZ_ERROR_ABORT（Call 转成 runtime_error）：两种都报告为 Cancelled。
+    template<class F> void RunAbortable(fz_cookie& cookie,F&& function){
+        {CookieScope scope(*this,cookie);try{function();}catch(...){CheckAbort();throw;}}
+        CheckAbort();
+    }
+    void DropPages(){for(auto& entry:pages)pdf_drop_page(ctx,entry.second);pages.clear();}
     // Page text (content only, no annotations) cached for interactive selection.
     fz_stext_page* SelectionPage(int number){
         if(!selectionText||selectionPage!=number){
@@ -292,7 +342,7 @@ struct Document::Impl {
         return {lx+(rx-lx)*t,ly+(ry-ly)*t};
     }
     void DropLists(){for(auto& [key,value]:lists){(void)key;if(value.first.list)fz_drop_display_list(ctx,value.first.list);}lists.clear();listOrder.clear();}
-    void Invalidate(){DropLists();geometry.clear();}
+    void Invalidate(){DropLists();DropPages();geometry.clear();releasedProvisional.clear();}
     PageInfo Geometry(int index){
         if(geometry.empty())geometry.resize(static_cast<size_t>(Count()));
         if(index<0||index>=static_cast<int>(geometry.size()))throw std::runtime_error("Page index out of range");
@@ -308,12 +358,63 @@ struct Document::Impl {
         return *slot;
     }
     Impl(){ctx=fz_new_context(nullptr,nullptr,96*1024*1024);if(!ctx)throw std::bad_alloc();fz_install_load_system_font_funcs(ctx,WindowsSystemFont,nullptr,ChineseFallback);}
-    ~Impl(){ClearSelection();DropLists();if(doc)pdf_drop_document(ctx,doc);if(ctx)fz_drop_context(ctx);}
+    ~Impl(){ClearSelection();DropLists();DropPages();if(doc)pdf_drop_document(ctx,doc);if(ctx)fz_drop_context(ctx);}
     void Require(){if(!doc)throw std::runtime_error("Open a PDF first");}
     int Count(){Require();return Call(ctx,[&]{return pdf_count_pages(ctx,doc);});}
     Page Load(int index){
         if(index<0||index>=Count())throw std::runtime_error("Page index out of range");
-        return Page(ctx,Call(ctx,[&]{return pdf_load_page(ctx,doc,index);}));
+        for(auto it=pages.begin();it!=pages.end();++it)if(it->first==index){
+            pages.splice(pages.begin(),pages,it);
+            return Page(ctx,pdf_keep_page(ctx,it->second));
+        }
+        Page page(ctx,Call(ctx,[&]{return pdf_load_page(ctx,doc,index);}));
+        pages.emplace_front(index,pdf_keep_page(ctx,page.get()));
+        if(pages.size()>kMaxPages){pdf_drop_page(ctx,pages.back().second);pages.pop_back();}
+        return page;
+    }
+    // 批注极多（CAD 导出常见，一页数万个）的页面，pdf_load_page 要逐个解析批注并同步外观，可达数秒且不可中断；
+    // 正文本身往往只要几十毫秒就能取到。已在页面缓存中的页面不算慢。
+    static constexpr int64_t kSlowAnnotations=2000;
+    bool SlowAnnotations(int index){
+        if(index<0||index>=Count())return false;
+        for(auto& entry:pages)if(entry.first==index)return false;
+        return Call(ctx,[&]{return static_cast<int64_t>(pdf_array_len(ctx,pdf_dict_get(ctx,pdf_lookup_page_obj(ctx,doc,index),PDF_NAME(Annots))));})>=kSlowAnnotations;
+    }
+    static void DropContentPage(fz_context* c,fz_page* page){pdf_drop_obj(c,reinterpret_cast<pdf_page*>(page)->obj);}
+    // 只有页面对象、不加载批注与控件的 pdf_page（pdf_new_page 是 MuPDF 内部函数，这里按 pdf_load_page 的初始化手工构造）。
+    // 透明组只按 /Group /S 判断；pdf_load_page 另外扫描资源里的混合模式与叠印（内部函数不可用），
+    // 所以 CompletePage 会拿完整加载的 transparency / overprint 核对，不一致就丢弃重画。不进入页面缓存。
+    Page ContentPage(int index){
+        if(index<0||index>=Count())throw std::runtime_error("Page index out of range");
+        return Page(ctx,Call(ctx,[&]{
+            pdf_obj* obj=pdf_lookup_page_obj(ctx,doc,index);
+            pdf_page* page=fz_new_derived_page(ctx,pdf_page,reinterpret_cast<fz_document*>(doc));
+            page->doc=doc;page->obj=pdf_keep_obj(ctx,obj);page->super.drop_page=DropContentPage;
+            page->annot_tailp=&page->annots;page->widget_tailp=&page->widgets;
+            page->transparency=pdf_name_eq(ctx,pdf_dict_getp(ctx,obj,"Group/S"),PDF_NAME(Transparency));
+            return page;
+        }));
+    }
+    void DropList(decltype(lists)::iterator it){if(it->second.first.list)fz_drop_display_list(ctx,it->second.first.list);listOrder.erase(it->second.second);lists.erase(it);}
+    // 完整加载页面后核对临时列表：没有可见的批注 / 控件且透明组、叠印判断一致 → 临时列表就是最终结果，转正；
+    // 否则丢弃，下次 Render 按完整页面重录。返回 true 表示画面会变化，调用方应重画该页。
+    bool CompletePage(int index){
+        std::vector<ListKey> keys;
+        for(auto& [key,value]:lists)if(key.page==index&&value.first.provisional)keys.push_back(key);
+        auto page=Load(index);
+        const bool released=releasedProvisional.erase(index)>0;
+        if(keys.empty())return released;
+        fz_rect box=fz_empty_rect;
+        Device bbox(ctx,Call(ctx,[&]{return fz_new_bbox_device(ctx,&box);}));
+        Call(ctx,[&]{pdf_run_page_annots(ctx,page.get(),bbox.get(),fz_identity,nullptr);pdf_run_page_widgets(ctx,page.get(),bbox.get(),fz_identity,nullptr);fz_close_device(ctx,bbox.get());});
+        bool changed=!fz_is_empty_rect(box);
+        for(auto& key:keys){
+            auto it=lists.find(key);if(it==lists.end())continue;
+            auto& entry=it->second.first;
+            if(changed||entry.transparency!=page.get()->transparency||entry.overprint!=page.get()->overprint){changed=true;DropList(it);}
+            else entry.provisional=false;
+        }
+        return changed;
     }
     template<class F> void Edit(const char* name,F&& operation){
         Require();ClearSelection();Invalidate();Call(ctx,[&]{pdf_begin_operation(ctx,doc,name);});
@@ -328,9 +429,14 @@ struct Document::Impl {
         }
         throw std::runtime_error("Annotation is no longer available");
     }
-    void Open(const fs::path& path,std::wstring_view password){
-        auto data=ReadBytes(path);
+    void Open(const fs::path& path,std::wstring_view password,const ProgressSink& progress={}){
+        CheckAbort();
+        // 始终分块读取，每块之间检查一次 Abort()（与 ReadBytes 相同的限制和错误）。
+        const ProgressSink checked=[this,&progress](const OperationProgress& event){CheckAbort();if(progress)progress(event);};
+        auto data=ReadBytesReporting(path,checked);
+        CheckAbort();
         if(data.empty())throw std::runtime_error("The file is empty");
+        ReportProgress(progress,ProgressStage::Inspecting);
         Stream stream(ctx,Call(ctx,[&]{return fz_open_memory(ctx,data.data(),data.size());}));
         Pdf next(ctx,Call(ctx,[&]{return pdf_open_document_with_stream(ctx,stream.get());}));
         const auto pass=Utf8(password);
@@ -341,6 +447,27 @@ struct Document::Impl {
         Call(ctx,[&]{pdf_enable_journal(ctx,next.get());});
         ClearSelection();Invalidate();if(doc)pdf_drop_document(ctx,doc);
         doc=std::exchange(next.p,nullptr);bytes=std::move(data);openedPassword=password;dirty=false;
+    }
+    MemoryRelease Release(){
+        MemoryRelease result{lists.size(),pages.size(),false};
+        for(const auto& [key,value]:lists)if(value.first.provisional)releasedProvisional.insert(key.page);
+        DropLists();DropPages();
+        // 只有“内存文档 == 文件副本”时才能重开：已修改或有撤销记录的文档，其编辑就在已解析的对象里。
+        // （pdf_clear_xref 不区分增量段，会连同未保存的编辑一起丢掉，所以不用它。）
+        if(doc&&!dirty&&!bytes.empty()&&!Call(ctx,[&]{return pdf_can_undo(ctx,doc)||pdf_can_redo(ctx,doc);})){
+            try{
+                Stream stream(ctx,Call(ctx,[&]{return fz_open_memory(ctx,bytes.data(),bytes.size());}));
+                Pdf next(ctx,Call(ctx,[&]{return pdf_open_document_with_stream(ctx,stream.get());}));
+                const auto pass=Utf8(openedPassword);
+                if(Call(ctx,[&]{return pdf_needs_password(ctx,next.get());})&&
+                   !Call(ctx,[&]{return pdf_authenticate_password(ctx,next.get(),pass.c_str());}))throw std::runtime_error("password");
+                PrepareInfoDictionary(ctx,next.get());
+                Call(ctx,[&]{pdf_enable_journal(ctx,next.get());});
+                pdf_drop_document(ctx,doc);doc=std::exchange(next.p,nullptr);result.reopened=true;
+            }catch(...){/* 重开失败：保留原文档，只释放缓存 */}
+        }
+        Call(ctx,[&]{fz_empty_store(ctx);});
+        return result;
     }
     static constexpr int kDedupeObjectLimit=4000;
     void SaveRaw(const fs::path& path,bool optimize=false){
@@ -364,7 +491,12 @@ struct Document::Impl {
 };
 Document::Document():impl_(std::make_unique<Impl>()){}
 Document::~Document()=default;
-void Document::Open(const fs::path& path,std::wstring_view password){impl_->Open(path,password);}
+void Document::Open(const fs::path& path,std::wstring_view password,const ProgressSink& progress){impl_->Open(path,password,progress);}
+void Document::Abort() noexcept{
+    auto& d=*impl_;d.aborted.store(true,std::memory_order_release);
+    std::lock_guard lock(d.cookieMutex);
+    if(d.activeCookie)std::atomic_ref<int>(d.activeCookie->abort).store(1,std::memory_order_release);
+}
 void Document::Close(){
     auto& d=*impl_;d.ClearSelection();d.Invalidate();
     if(d.doc){pdf_drop_document(d.ctx,d.doc);d.doc=nullptr;}
@@ -379,12 +511,15 @@ void Document::New(){
     d.ClearSelection();d.Invalidate();if(d.doc)pdf_drop_document(d.ctx,d.doc);
     d.doc=std::exchange(next.p,nullptr);d.bytes.clear();d.openedPassword.clear();d.dirty=false;InsertBlank(-1);
 }
-DocumentInfo Document::Info(){
+DocumentInfo Document::Info(const ProgressSink& progress){
     auto& d=*impl_;DocumentInfo info;
     // 未打开文档时 d.doc 为空：pdf_trailer 会直接解引用空指针（不是 MuPDF 异常），必须先判断。
     info.hasForm=d.doc&&Call(d.ctx,[&]{return pdf_array_len(d.ctx,pdf_dict_getp(d.ctx,pdf_trailer(d.ctx,d.doc),"Root/AcroForm/Fields"))>0;});
     const int n=d.Count();info.pages.reserve(static_cast<size_t>(n));
-    for(int i=0;i<n;++i){info.pages.push_back(d.Geometry(i));char label[1024]{};Call(d.ctx,[&]{pdf_page_label(d.ctx,d.doc,i,label,sizeof(label));});info.labels.push_back(Wide(label));}
+    for(int i=0;i<n;++i){
+        info.pages.push_back(d.Geometry(i));char label[1024]{};Call(d.ctx,[&]{pdf_page_label(d.ctx,d.doc,i,label,sizeof(label));});info.labels.push_back(Wide(label));
+        if(progress&&((i&63)==63||i+1==n))ReportProgress(progress,ProgressStage::Inspecting,static_cast<uint64_t>(i)+1,static_cast<uint64_t>(n));
+    }
     Outline outline(d.ctx,Call(d.ctx,[&]{return fz_load_outline(d.ctx,reinterpret_cast<fz_document*>(d.doc));}));
     std::function<void(fz_outline*,int)> visit=[&](fz_outline* o,int depth){
         for(;o;o=o->next){
@@ -458,31 +593,38 @@ void RecordPage(fz_context* ctx,pdf_page* page,fz_device* device,int hiddenAnnot
     pdf_run_page_widgets(ctx,page,device,fz_identity,cookie);
 }
 }
-Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hiddenAnnotation,bool hideLumenText,bool hideAnnotations){
-    auto& d=*impl_;d.Require();
+Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hiddenAnnotation,bool hideLumenText,bool hideAnnotations,bool* provisional){
+    auto& d=*impl_;d.Require();d.CheckAbort();
     if(!std::isfinite(scale)||scale<=0||scale>8)throw std::runtime_error("Invalid render scale");
     if(hideAnnotations){hiddenAnnotation=-2;hideLumenText=false;}
     const Impl::ListKey key{number,hiddenAnnotation,hideLumenText};
     auto found=d.lists.find(key);
+    // 不接受临时结果的调用方：先补全再用，保证拿到的一定是完整页面。
+    if(found!=d.lists.end()&&found->second.first.provisional&&!provisional){d.CompletePage(number);found=d.lists.find(key);}
     if(found==d.lists.end()){
-        auto page=d.Load(number);
+        // 正文先行：-2（隐藏全部批注）本来就不需要批注，只有 -1 才值得先画正文。
+        const bool contentOnly=provisional&&hiddenAnnotation==-1&&d.SlowAnnotations(number);
+        auto page=contentOnly?d.ContentPage(number):d.Load(number);
         const auto bounds=Call(d.ctx,[&]{return pdf_bound_page(d.ctx,page.get(),FZ_CROP_BOX);});
         const auto uiText=hideLumenText?LumenTextLayer(d.ctx,page.get()):std::vector<int>{};
         DisplayList list(d.ctx,Call(d.ctx,[&]{return fz_new_display_list(d.ctx,bounds);}));
         Device recorder(d.ctx,Call(d.ctx,[&]{return fz_new_list_device(d.ctx,list.get());}));
         fz_cookie cookie{};
-        Call(d.ctx,[&]{RecordPage(d.ctx,page.get(),recorder.get(),hiddenAnnotation,uiText,&cookie);fz_close_device(d.ctx,recorder.get());});
+        d.CheckAbort();
+        // 中止时录制不完整：RunAbortable 抛出 Cancelled，list 由 RAII 释放，绝不进入缓存。
+        d.RunAbortable(cookie,[&]{Call(d.ctx,[&]{RecordPage(d.ctx,page.get(),recorder.get(),hiddenAnnotation,uiText,&cookie);fz_close_device(d.ctx,recorder.get());});});
         while(d.lists.size()>=Impl::kMaxLists&&!d.listOrder.empty()){
             auto last=d.lists.find(d.listOrder.back());
             if(last!=d.lists.end()){if(last->second.first.list)fz_drop_display_list(d.ctx,last->second.first.list);d.lists.erase(last);}
             d.listOrder.pop_back();
         }
         d.listOrder.push_front(key);
-        found=d.lists.emplace(key,std::make_pair(Impl::ListEntry{std::exchange(list.p,nullptr),bounds,cookie.errors!=0},d.listOrder.begin())).first;
+        found=d.lists.emplace(key,std::make_pair(Impl::ListEntry{std::exchange(list.p,nullptr),bounds,cookie.errors!=0,contentOnly,page.get()->transparency,page.get()->overprint},d.listOrder.begin())).first;
     }else if(found->second.second!=d.listOrder.begin()){
         d.listOrder.splice(d.listOrder.begin(),d.listOrder,found->second.second);
     }
     const auto& entry=found->second.first;
+    if(provisional)*provisional=entry.provisional;
     if(entry.incomplete)throw std::runtime_error("PDF page could not be rendered completely");
     const fz_rect region=clip?fz_intersect_rect(entry.bounds,Native(*clip)):entry.bounds;
     const auto matrix=fz_scale(scale,scale);
@@ -493,12 +635,14 @@ Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hidd
     Call(d.ctx,[&]{fz_clear_pixmap_with_value(d.ctx,pix.get(),255);});
     Device device(d.ctx,Call(d.ctx,[&]{return fz_new_draw_device(d.ctx,fz_identity,pix.get());}));
     fz_cookie cookie{};
-    Call(d.ctx,[&]{fz_run_display_list(d.ctx,entry.list,device.get(),matrix,fz_transform_rect(region,matrix),&cookie);fz_close_device(d.ctx,device.get());});
+    d.RunAbortable(cookie,[&]{Call(d.ctx,[&]{fz_run_display_list(d.ctx,entry.list,device.get(),matrix,fz_transform_rect(region,matrix),&cookie);fz_close_device(d.ctx,device.get());});});
     if(cookie.errors)throw std::runtime_error("PDF page could not be rendered completely");
     Bitmap result;result.width=pix.p->w;result.height=pix.p->h;result.stride=pix.p->stride;
     result.bgra.assign(pix.p->samples,pix.p->samples+static_cast<size_t>(result.stride)*result.height);
     return result;
 }
+bool Document::SlowAnnotations(int page){auto& d=*impl_;d.Require();return d.SlowAnnotations(page);}
+bool Document::CompletePage(int page){auto& d=*impl_;d.Require();d.CheckAbort();return d.CompletePage(page);}
 Sprite Document::RenderAnnotation(int number,int id,float scale){
     auto& d=*impl_;auto page=d.Load(number);auto* annot=d.Find(page.get(),id);
     if(!std::isfinite(scale)||scale<=0||scale>8)throw std::runtime_error("Invalid render scale");
@@ -1329,6 +1473,29 @@ void Document::InsertPdf(int after,const fs::path& source,std::wstring_view pass
         for(int i=0;i<count;++i)Call(d.ctx,[&]{pdf_graft_mapped_page(d.ctx,map.get(),position+i,input.get(),i);});
     });
 }
+void Document::InsertPdfs(int after,const std::vector<fs::path>& sources){
+    auto& d=*impl_;d.Require();if(sources.empty())return;
+    // 先全部打开并校验：确认都能读之后才开始改动文档（失败时文档与撤销栈保持原样）。
+    std::vector<Pdf> inputs;std::vector<int> counts;inputs.reserve(sources.size());counts.reserve(sources.size());
+    for(const auto& source:sources){
+        const auto name=PathString(source);
+        inputs.emplace_back(d.ctx,Call(d.ctx,[&]{return pdf_open_document(d.ctx,name.c_str());}));
+        pdf_document* input=inputs.back().get();
+        if(Call(d.ctx,[&]{return pdf_needs_password(d.ctx,input);}))throw PasswordRequired{};
+        // Page grafting omits annotations: bake their visible appearance before copying.
+        BakeVisible(d.ctx,input);
+        counts.push_back(Call(d.ctx,[&]{return pdf_count_pages(d.ctx,input);}));
+    }
+    int position=std::clamp(after+1,0,d.Count());
+    d.Edit("Insert files",[&]{
+        for(size_t k=0;k<inputs.size();++k){
+            // 每个来源文档使用自己的嫁接表（对象号只在同一来源内有意义）。
+            Held<pdf_graft_map,pdf_drop_graft_map> map(d.ctx,Call(d.ctx,[&]{return pdf_new_graft_map(d.ctx,d.doc);}));
+            for(int i=0;i<counts[k];++i)Call(d.ctx,[&]{pdf_graft_mapped_page(d.ctx,map.get(),position+i,inputs[k].get(),i);});
+            position+=counts[k];
+        }
+    });
+}
 void Document::Undo(){auto& d=*impl_;d.Require();d.ClearSelection();d.Invalidate();Call(d.ctx,[&]{pdf_undo(d.ctx,d.doc);});ResetResourceCache(d.ctx,d.doc);d.dirty=true;}
 void Document::Redo(){auto& d=*impl_;d.Require();d.ClearSelection();d.Invalidate();Call(d.ctx,[&]{pdf_redo(d.ctx,d.doc);});ResetResourceCache(d.ctx,d.doc);d.dirty=true;}
 void Document::Save(const fs::path& destination,const Cancel& cancel,const ProgressSink& progress){
@@ -1534,6 +1701,9 @@ void Document::ExportText(const fs::path& destination,const Cancel& cancel){
     AtomicReplace(temp.path,target);
 }
 void Document::MarkDirty(){impl_->dirty=true;}
+bool Document::Dirty() const {return impl_->dirty;}
+Document::MemoryRelease Document::ReleaseMemory(){auto& d=*impl_;d.Require();return d.Release();}
+bool Document::OpenedWithPassword() const {return !impl_->openedPassword.empty();}
 void Document::Snapshot(const fs::path& path){const bool dirty=impl_->dirty;try{Save(path);}catch(...){impl_->dirty=dirty;throw;}impl_->dirty=dirty;}
 void Document::Extract(const std::vector<int>& pages,const fs::path& destination){
     if(pages.empty())throw std::runtime_error("Select at least one page");

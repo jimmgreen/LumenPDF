@@ -19,9 +19,12 @@ PdfCanvas::PdfCanvas(View view):view_(view){Clip(true);AccessibleName(view==View
 lumen::Size PdfCanvas::Measure(lumen::Size a,const lumen::Theme&){return {std::max(80.0f,a.w),std::max(120.0f,a.h)};}
 void PdfCanvas::Arrange(const lumen::Rect& r){
     const bool resized=std::abs(r.w-absolute_.w)>.5f||std::abs(r.h-absolute_.h)>.5f;
-    Control::Arrange(r);LayoutPages();
-    if(pending_view_&&!layout_.empty()&&view_==View::Reading){const auto state=*pending_view_;pending_view_.reset();ApplyView(state);}
-    else if(resized&&view_==View::Reading&&fit_==Fit::Page&&!draft_)GoTo(current_page_);
+    // 即将应用挂起的视图（打开时恢复阅读位置）：这一次按旧缩放的布局不发图块请求——任务一旦开始就无法撤回，
+    // 大图纸上会先白画一整页（1–2 s）才轮到真正要显示的图块。
+    const bool restoring=pending_view_&&view_==View::Reading;
+    Control::Arrange(r);defer_requests_=restoring;LayoutPages();defer_requests_=false;
+    if(restoring&&!layout_.empty()){const auto state=*pending_view_;pending_view_.reset();ApplyView(state);}
+    else{if(restoring)RequestVisible();if(resized&&view_==View::Reading&&fit_==Fit::Page&&!draft_)GoTo(current_page_);}
     PlaceEditor();
 }
 void PdfCanvas::DocumentPages(std::vector<PageInfo> pages,uint64_t generation){
@@ -31,7 +34,7 @@ void PdfCanvas::DocumentPages(std::vector<PageInfo> pages,uint64_t generation){
     for(size_t i=0;same&&i<pages.size();++i)same=std::abs(pages[i].width-pages_[i].width)<.01f&&std::abs(pages[i].height-pages_[i].height)<.01f&&std::abs(pages[i].originX-pages_[i].originX)<.01f&&std::abs(pages[i].originY-pages_[i].originY)<.01f;
     if(generation!=generation_){links_.clear();links_pending_.clear();hover_link_=-1;hover_link_page_=-1;press_link_.reset();hover_field_=-1;hover_field_page_=-1;press_field_.reset();text_selection_={};selecting_text_=false;}
     if(pages.empty())pending_view_.reset();
-    pages_=std::move(pages);generation_=generation;if(!same){tiles_.clear();text_pages_.clear();settling_.reset();zoom_back_.clear();DropLens();speech_page_=-1;speech_boxes_.clear();}
+    pages_=std::move(pages);generation_=generation;if(!same){tiles_.clear();placeholders_.clear();text_pages_.clear();settling_.reset();zoom_back_.clear();DropLens();speech_page_=-1;speech_boxes_.clear();}
     for(auto& [key,token]:pending_){(void)key;token->store(true);}pending_.clear();annotations_.clear();selected_pages_.clear();search_.reset();search_hits_.clear();search_current_=-1;hover_page_=-1;
     ghost_pending_.reset();if(ghost_&&ghost_->request.generation!=generation_&&!settling_)ghost_.reset();
     current_page_=std::clamp(current_page_,0,std::max(0,static_cast<int>(pages_.size())-1));LayoutPages();
@@ -166,6 +169,7 @@ void PdfCanvas::Spread(bool on,bool cover){
     LayoutPages();if(view_==View::Reading){GoTo(page);if(page_changed)page_changed(current_page_);}
 }
 void PdfCanvas::RequestVisible(){
+    if(defer_requests_)return;
     visible_.clear();if(!request_tile||absolute_.h<=0)return;
     std::set<TileKey> wanted;
     // 新请求先收集，再按与视口中心的距离排序提交：屏幕中央的瓦片最先渲染，预取边距最后。
@@ -226,15 +230,16 @@ void PdfCanvas::TrimTiles(){
         if(!wanted_.contains(it->first))it=tiles_.erase(it);else ++it;
     }
 }
-void PdfCanvas::AcceptTile(TileRequest request,Bitmap bitmap){
+void PdfCanvas::AcceptTile(TileRequest request,Bitmap bitmap,bool provisional){
     if(request.generation!=generation_||(request.cancelled&&request.cancelled->load()))return;
     if(request.key.x<0){   // 放大镜的高分辨率局部图（x/y = -1，不进普通瓦片表）
         if(!lens_pending_||lens_pending_->cancelled!=request.cancelled||request.tone!=tone_)return;
         lens_pending_.reset();Tile tile;tile.request=request;tile.pixels=std::move(bitmap);lens_tile_=std::move(tile);Invalidate();return;
     }
     pending_.erase(request.key);
-    if(request.tone!=tone_)return;Tile tile;tile.request=request;tile.pixels=std::move(bitmap);
+    if(request.tone!=tone_)return;Tile tile;tile.request=request;tile.pixels=std::move(bitmap);tile.provisional=provisional;
     tiles_.insert_or_assign(request.key,std::move(tile));TrimTiles();
+    if(request.generation==generation_)DropCoverIfComplete(request.key.page);
     // 落下后，新版本的完整瓦片把该页可见区域全部覆盖时，预览完成使命。
     if(settling_&&request.key.page==settling_->page&&request.key.hidden<0&&request.generation>settling_->generation){
         bool complete=true;
@@ -290,7 +295,31 @@ void PdfCanvas::DrawTextLayer(lumen::Painter& painter,int page){
     painter.PopClip();
 }
 
-void PdfCanvas::FailTile(TileKey key){if(key.x<0){lens_pending_.reset();return;}pending_.erase(key);}
+void PdfCanvas::FailTile(TileKey key){if(key.x<0){lens_pending_.reset();return;}pending_.erase(key);placeholders_.erase(key.page);}
+void PdfCanvas::Placeholder(int page,Bitmap bitmap){
+    if(page<0||page>=static_cast<int>(pages_.size())||bitmap.width<=0||bitmap.height<=0||bitmap.bgra.empty())return;
+    // 完整画面已经到齐（小文件常见）就不必再盖一层较糊的预览。
+    bool any=false,complete=true;
+    for(const auto& k:wanted_)if(k.page==page){any=true;const auto t=tiles_.find(k);if(t==tiles_.end()||t->second.provisional){complete=false;break;}}
+    if(any&&complete)return;
+    placeholders_.insert_or_assign(page,Cover{std::move(bitmap),{}});Invalidate();
+}
+void PdfCanvas::DropPlaceholders(){if(placeholders_.empty())return;placeholders_.clear();Invalidate();}
+void PdfCanvas::DropCoverIfComplete(int page){
+    // 本页当前版本的瓦片全部到齐、且都是完整画面时，占位图完成使命。
+    const auto cover=placeholders_.find(page);if(cover==placeholders_.end())return;
+    for(const auto& k:wanted_)if(k.page==page){const auto t=tiles_.find(k);if(t==tiles_.end()||t->second.provisional)return;}
+    placeholders_.erase(cover);Invalidate();
+}
+void PdfCanvas::ConfirmTiles(int page){
+    for(auto& [key,tile]:tiles_)if(key.page==page&&key.generation==generation_)tile.provisional=false;
+    DropCoverIfComplete(page);
+}
+void PdfCanvas::ReleaseHiddenTiles(){
+    DropLens();placeholders_.clear();
+    for(auto it=tiles_.begin();it!=tiles_.end();){if(!wanted_.contains(it->first))it=tiles_.erase(it);else ++it;}
+    Invalidate();
+}
 void PdfCanvas::AcceptSprite(SpriteRequest request,Sprite sprite){
     if(!ghost_pending_||ghost_pending_->id!=request.id||ghost_pending_->page!=request.page||request.generation!=generation_)return;
     ghost_pending_.reset();Ghost ghost;ghost.request=request;ghost.sprite=std::move(sprite);ghost_=std::move(ghost);Invalidate();
@@ -305,11 +334,15 @@ void PdfCanvas::BeginGhost(int page,const Annotation& a){
     ghost_.reset();ghost_pending_=SpriteRequest{page,a.id,scale,generation_,a.bounds,a.type};request_sprite(*ghost_pending_);
 }
 void PdfCanvas::Prepare(lumen::Painter& p){
-    if(device_!=p.DeviceIdentity()){if(device_){tiles_.clear();DropLens();RequestVisible();}device_=p.DeviceIdentity();}
+    if(device_!=p.DeviceIdentity()){if(device_){tiles_.clear();placeholders_.clear();DropLens();RequestVisible();}device_=p.DeviceIdentity();}
     if(std::abs(dpi_-p.Scale())>.01f){dpi_=p.Scale();RequestVisible();PlaceEditor();}
     for(auto& [key,t]:tiles_){
         (void)key;if(!t.bitmap&&!t.pixels.bgra.empty())
             {t.bitmap.Attach(p.CreateBitmapBgra(t.pixels.width,t.pixels.height,t.pixels.bgra.data(),t.pixels.stride));if(t.bitmap){t.pixels.bgra.clear();t.pixels.bgra.shrink_to_fit();}}
+    }
+    for(auto& [page,c]:placeholders_){
+        (void)page;if(!c.bitmap&&!c.pixels.bgra.empty())
+            {c.bitmap.Attach(p.CreateBitmapBgra(c.pixels.width,c.pixels.height,c.pixels.bgra.data(),c.pixels.stride));if(c.bitmap){c.pixels.bgra.clear();c.pixels.bgra.shrink_to_fit();}}
     }
     if(lens_tile_&&!lens_tile_->bitmap&&!lens_tile_->pixels.bgra.empty()){
         auto& t=*lens_tile_;t.bitmap.Attach(p.CreateBitmapBgra(t.pixels.width,t.pixels.height,t.pixels.bgra.data(),t.pixels.stride));
@@ -489,6 +522,7 @@ void PdfCanvas::Draw(lumen::Painter& p,const lumen::Theme&){
             p.FillRoundedRect(tag,4,C(0x3676dd,.92f));p.DrawText(label,tag,lumen::TextRole::CaptionStrong,C(0xffffff),lumen::Align::Center);
         }
     }
+    DrawFileInsert(p);
     DrawLens(p);
     if(content_height_>absolute_.h&&!presenting_){
         const auto thumb=ScrollThumb();
@@ -526,8 +560,11 @@ void PdfCanvas::DrawPageTiles(lumen::Painter& p,int page,bool& loading){
         if(!inserted&&rank<it->second.first)it->second={rank,&t};
     }
     for(const auto& [cell,pick]:chosen){(void)cell;p.DrawBitmap(pick.second->bitmap.Get(),ScreenRect(page,pick.second->request.clip),true);}
+    // 秒开占位图盖在瓦片之上（瓦片可能是缺批注的临时画面），完整瓦片到齐后由 AcceptTile 撤掉。
+    const auto cover=placeholders_.find(page);const bool covered=cover!=placeholders_.end()&&cover->second.bitmap;
+    if(covered){const auto& g=pages_[page];p.DrawBitmap(cover->second.bitmap.Get(),ScreenRect(page,Rect{g.originX,g.originY,g.width,g.height}),true);}
     // 该页一张瓦片都还没到：画加载指示，而不是一张空白纸。
-    if(chosen.empty()){
+    if(chosen.empty()&&!covered){
         bool waiting=false;for(const auto& [key,token]:pending_){(void)token;if(key.page==page){waiting=true;break;}}
         if(waiting){DrawLoading(p,PageRect(page).Offset(absolute_.x,absolute_.y-scroll_));loading=true;}
     }
@@ -843,6 +880,15 @@ bool PdfCanvas::OnAnimate(float dt){
         if(y<zone)push=-std::min(1.5f,(zone-y)/zone);else if(y>absolute_.h-zone)push=std::min(1.5f,(y-(absolute_.h-zone))/zone);
         if(push!=0){scroll_=target_scroll_=std::clamp(scroll_+push*std::abs(push)*1100.0f*dt,0.0f,std::max(0.0f,content_height_-absolute_.h));}
         UpdatePageDrag();moving=true;
+    }
+    if(file_drag_){
+        lumen::Point local{};
+        if(!PagedActive()&&CursorLocal(local)&&local.y>=-8&&local.y<=absolute_.h+8){
+            const float zone=std::min(64.0f,absolute_.h*.2f),y=local.y;float push=0;
+            if(y<zone)push=-std::min(1.5f,(zone-y)/zone);else if(y>absolute_.h-zone)push=std::min(1.5f,(y-(absolute_.h-zone))/zone);
+            if(push!=0)scroll_=target_scroll_=std::clamp(scroll_+push*std::abs(push)*1100.0f*dt,0.0f,std::max(0.0f,content_height_-absolute_.h));
+        }
+        UpdateFileDrag();moving=true;
     }
     if(dragging_&&selecting_text_&&!area_select_&&tool_==Tool::Select&&view_==View::Reading&&!layout_.empty()){
         const float zone=std::min(40.0f,absolute_.h*.12f),y=select_mouse_.y;float push=0;
@@ -1605,7 +1651,7 @@ bool PdfCanvas::ShowContextMenu(lumen::Point window_dip){
 }
 void PdfCanvas::Tone(PageTone tone){
     if(tone==tone_)return;
-    tone_=tone;tiles_.clear();DropLens();
+    tone_=tone;tiles_.clear();placeholders_.clear();DropLens();
     for(auto& [key,token]:pending_){(void)key;token->store(true);}pending_.clear();
     ghost_.reset();ghost_pending_.reset();RequestVisible();Invalidate();
 }
@@ -1625,7 +1671,9 @@ void PdfCanvas::RestoreView(ViewState state){
 }
 void PdfCanvas::ApplyView(const ViewState& state){
     if(pages_.empty())return;
-    fit_=state.fit;zoom_=std::clamp(std::isfinite(state.zoom)?state.zoom:1.0f,.1f,8.0f);horizontal_=0;rotation_=((state.rotation%360)+360)%360/90*90;LayoutPages();
+    // 新缩放、旧滚动位置的中间布局不发图块请求；滚动到目标位置后由 UpdateViewport 统一请求。
+    fit_=state.fit;zoom_=std::clamp(std::isfinite(state.zoom)?state.zoom:1.0f,.1f,8.0f);horizontal_=0;rotation_=((state.rotation%360)+360)%360/90*90;
+    defer_requests_=true;LayoutPages();defer_requests_=false;
     if(layout_.empty()){pending_view_=state;return;}
     const int page=std::clamp(state.page,0,static_cast<int>(layout_.size())-1);
     const auto& l=layout_[page];
@@ -1646,7 +1694,107 @@ void PdfCanvas::GoToPoint(int page,float y){
     scroll_=target_scroll_=std::clamp(target,0.0f,std::max(0.0f,content_height_-absolute_.h));
     UpdateViewport();
 }
-void PdfCanvas::OnFileDrop(std::vector<std::wstring> paths){std::vector<fs::path> files;for(auto& p:paths)files.emplace_back(std::move(p));if(files_dropped)files_dropped(std::move(files));}
+void PdfCanvas::OnFileDrop(std::vector<std::wstring> paths){
+    std::vector<fs::path> files;for(auto& p:paths)files.emplace_back(std::move(p));
+    // LUMEN 的 Drop 先 Reset（触发 OnFileDrag(false)）再调用本函数：这里重新取松手时的光标位置；失败则退回最后一次悬停的位置。
+    // Shift = 保持原有行为（在新标签打开）。
+    int insert=-1;
+    if((GetAsyncKeyState(VK_SHIFT)&0x8000)==0&&CanInsertFiles()){
+        lumen::Point local{};
+        insert=CursorLocal(local)?FileInsertPoint(local):file_insert_;
+    }
+    file_drag_=false;file_insert_=-1;Invalidate();
+    if(insert>=0&&files_insert){files_insert(std::move(files),insert);return;}
+    if(files_dropped)files_dropped(std::move(files));
+}
+void PdfCanvas::OnFileDrag(bool over){
+    file_drag_=over&&CanInsertFiles();
+    if(file_drag_){file_insert_=-1;UpdateFileDrag();Animate();}   // OnAnimate 持续轮询光标，直到离开 / 松手
+    Invalidate();
+}
+bool PdfCanvas::CursorLocal(lumen::Point& local)const{
+    const auto hwnd=native_window?static_cast<HWND>(native_window()):nullptr;
+    POINT pt{};if(!hwnd||!GetCursorPos(&pt)||!ScreenToClient(hwnd,&pt))return false;
+    const UINT dpi=GetDpiForWindow(hwnd);const float scale=dpi?static_cast<float>(dpi)/96.0f:1.0f;   // 与 LUMEN 的 DipFromScreen 一致
+    local={static_cast<float>(pt.x)/scale-absolute_.x,static_cast<float>(pt.y)/scale-absolute_.y};
+    return true;
+}
+void PdfCanvas::UpdateFileDrag(){
+    lumen::Point local{};if(!file_drag_||!CursorLocal(local))return;
+    lumen::Rect line{};const int index=FileInsertPoint(local,&line);
+    if(index!=file_insert_||line.x!=file_line_.x||line.y!=file_line_.y||line.w!=file_line_.w||line.h!=file_line_.h){file_insert_=index;file_line_=line;Invalidate();}
+}
+int PdfCanvas::FileInsertPoint(lumen::Point local,lumen::Rect* line)const{
+    const int n=static_cast<int>(layout_.size());
+    if(n==0||n!=static_cast<int>(pages_.size()))return -1;
+    const lumen::Point c{local.x,local.y+scroll_};   // 内容坐标
+    const auto vertical=[](float x,const lumen::Rect& r){return lumen::Rect{x-1.5f,r.y-6,3,r.h+12};};
+    const auto horizontal=[](float y,const lumen::Rect& r){return lumen::Rect{r.x-16,y-1.5f,r.w+32,3};};
+    int index=n;lumen::Rect mark{};
+    if(Grid()){
+        // 页面网格：复用拖动重排的落点判断（拖动组为空）。线画在落点两侧页的缝隙里，行首 / 行尾按光标所在行取页的一侧。
+        index=std::clamp(DropIndex(c),0,n);
+        if(grid_columns_<=1){   // 单列：与阅读视图相同，用横线
+            if(index>=n)mark=horizontal(layout_[n-1].rect.Bottom()+12,layout_[n-1].rect);
+            else if(index==0)mark=horizontal(layout_[0].rect.y-10,layout_[0].rect);
+            else mark=horizontal((layout_[index-1].rect.Bottom()+layout_[index].rect.y)*.5f,layout_[index].rect);
+        }else if(index>=n)mark=vertical(layout_[n-1].rect.Right()+10,layout_[n-1].rect);
+        else if(index==0)mark=vertical(layout_[0].rect.x-10,layout_[0].rect);
+        else{
+            const auto& a=layout_[index-1].rect;const auto& b=layout_[index].rect;
+            if(layout_[index-1].row==layout_[index].row)mark=vertical((a.Right()+b.x)*.5f,b);
+            else{   // 行首：光标还在上一行内 → 画在上一行末页右侧，否则画在本行首页左侧
+                const int row=layout_[index].row;
+                const bool above=row>0&&row<static_cast<int>(grid_rows_.size())&&c.y<grid_rows_[row]-12;
+                mark=above?vertical(a.Right()+10,a):vertical(b.x-10,b);
+            }
+        }
+    }else if(spread_){
+        // 双页对开：先按行定位（光标在行下缘 + 半个行距以内即属于该行），再按页中心左右判断。
+        for(int i=0;i<n;){
+            const int row=layout_[i].row;int j=i;float top=1e9f,bottom=-1e9f;
+            while(j<n&&layout_[j].row==row){top=std::min(top,layout_[j].rect.y);bottom=std::max(bottom,layout_[j].rect.Bottom());++j;}
+            if(c.y<=bottom+12||j>=n){
+                index=j;
+                for(int k=i;k<j;++k)if(c.x<layout_[k].rect.x+layout_[k].rect.w*.5f){index=k;break;}
+                float x;
+                if(index>i&&index<j)x=(layout_[index-1].rect.Right()+layout_[index].rect.x)*.5f;
+                else if(index<j)x=layout_[index].rect.x-8;
+                else x=layout_[j-1].rect.Right()+8;
+                mark={x-1.5f,top-6,3,bottom-top+12};
+                break;
+            }
+            i=j;
+        }
+    }else{
+        // 连续 / 翻页阅读：光标在某页上半部分（或其上方的缝隙）→ 插到它前面，否则继续往下找；全部越过 → 文档末尾。
+        for(int i=0;i<n;++i){const auto& r=layout_[i].rect;if(c.y<r.y+r.h*.5f){index=i;break;}}
+        if(index<n)mark=horizontal(layout_[index].rect.y-(index==0?8.0f:12.0f),layout_[index].rect);
+        else mark=horizontal(layout_[n-1].rect.Bottom()+12,layout_[n-1].rect);
+    }
+    if(line)*line=mark;
+    return index;
+}
+void PdfCanvas::DrawFileInsert(lumen::Painter& p)const{
+    if(!file_drag_||file_insert_<0)return;
+    const auto line=file_line_.Offset(absolute_.x,absolute_.y-scroll_);
+    if(line.Bottom()<absolute_.y||line.y>absolute_.Bottom()||line.Right()<absolute_.x||line.x>absolute_.Right())return;
+    const bool flat=line.w>line.h;
+    p.FillRoundedRect(line.Inset(-3,-3),4,C(0x4c9aff,.25f));
+    p.FillRoundedRect(line,(flat?line.h:line.w)*.5f,C(0x4c9aff));
+    const int n=static_cast<int>(layout_.size());
+    std::wstring text=file_insert_<=0?L"插入到文档开头":file_insert_>=n?L"插入到文档末尾":L"插入到第 "+std::to_wstring(file_insert_+1)+L" 页之前";
+    text+=L"  ·  按住 Shift 改为打开";
+    const float w=std::min(absolute_.w-16,static_cast<float>(text.size())*12.5f+24),h=26;
+    lumen::Rect chip;
+    if(flat){chip={std::clamp(line.x+line.w*.5f-w*.5f,absolute_.x+8,absolute_.Right()-w-8),line.y-h-8>=absolute_.y+4?line.y-h-8:line.Bottom()+8,w,h};}
+    else{
+        const float x=line.Right()+10+w<=absolute_.Right()-8?line.Right()+10:line.x-10-w;
+        chip={std::clamp(x,absolute_.x+8,absolute_.Right()-w-8),std::clamp(line.y+8,absolute_.y+8,absolute_.Bottom()-h-8),w,h};
+    }
+    p.FillRoundedRect(chip,6,C(0x2f6fe4,.96f));
+    p.DrawText(text,chip,lumen::TextRole::CaptionStrong,C(0xffffff),lumen::Align::Center);
+}
 // —— 网格拖动重排 ——
 lumen::Rect PdfCanvas::PageRect(int page)const{
     if(Grid()&&page>=0&&page<static_cast<int>(shown_.size()))return shown_[page];
@@ -1742,7 +1890,7 @@ void PdfCanvas::PreviewOrder(const std::vector<int>& order){
     {std::vector<PageInfo> pages(n);for(int pos=0;pos<n;++pos)pages[pos]=pages_[order[pos]];pages_=std::move(pages);}
     if(static_cast<int>(shown_.size())==n){std::vector<lumen::Rect> v(n);for(int pos=0;pos<n;++pos)v[pos]=shown_[order[pos]];shown_=std::move(v);}
     if(static_cast<int>(hover_mix_.size())==n){std::vector<float> v(n);for(int pos=0;pos<n;++pos)v[pos]=hover_mix_[order[pos]];hover_mix_=std::move(v);}
-    DropLens();{std::map<TileKey,Tile> tiles;for(auto& [key,tile]:tiles_){TileKey k=key;k.page=remap(k.page);tile.request.key.page=k.page;tiles.insert_or_assign(k,std::move(tile));}tiles_=std::move(tiles);}
+    DropLens();placeholders_.clear();{std::map<TileKey,Tile> tiles;for(auto& [key,tile]:tiles_){TileKey k=key;k.page=remap(k.page);tile.request.key.page=k.page;tiles.insert_or_assign(k,std::move(tile));}tiles_=std::move(tiles);}
     for(auto& [key,token]:pending_){(void)key;token->store(true);}pending_.clear();wanted_.clear();
     {std::map<int,TextPage> layers;for(auto& [p,layer]:text_pages_)layers.insert_or_assign(remap(p),std::move(layer));text_pages_=std::move(layers);}
     {std::map<int,LinkPage> links;for(auto& [p,list]:links_)links.insert_or_assign(remap(p),std::move(list));links_=std::move(links);}
@@ -1757,7 +1905,7 @@ void PdfCanvas::PreviewOrder(const std::vector<int>& order){
     Invalidate();
 }
 void PdfCanvas::ResetTiles(){
-    tiles_.clear();for(auto& [key,token]:pending_){(void)key;token->store(true);}pending_.clear();
+    tiles_.clear();placeholders_.clear();for(auto& [key,token]:pending_){(void)key;token->store(true);}pending_.clear();
     RequestVisible();Invalidate();
 }
 void PdfCanvas::HideAnnotations(bool hide){
