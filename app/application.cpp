@@ -393,7 +393,9 @@ void Application::Build(){
         item.Glyph(ui::Glyph(labels[i])).ToolTip(railTips[i]).AccessibleName(labels[i]).OnClick([this,i]{home_=false;Mode(i);SetBusy(busy_);});
         modes_.push_back(&item);
     }
-    auto& workArea=workspace.Add<Column>();workArea.Grow();workArea.Spacing(12);
+    // 工作区外包一层 ZStack：主页 / 合并模式下的状态 toast 叠在工作区底部。
+    auto& workShell=workspace.Add<ZStack>();workShell.Grow();
+    auto& workArea=workShell.Add<Column>();workArea.Grow();workArea.Spacing(12);
     // 主页：左侧为主要操作（品牌只在标题栏出现一次），右侧为最近打开（继续阅读卡片 + 按时间分组的列表）。
     auto& welcome=workArea.Add<DropColumn>();welcomePane_=&welcome;welcome.Grow();welcome.Spacing(0);
     welcome.dropped=[this](std::vector<fs::path> files){OpenFiles(std::move(files));};
@@ -607,16 +609,23 @@ void Application::Build(){
     canvas_=&stage.Add<PdfCanvas>();canvas_->Grow();
     auto& overlay=stage.Add<ui::PassStack>();overlay.Grow();tools_=&overlay;
     // 左侧竖排工具坞（垂直居中）：选择 / 手型 / 框选放大；批注模式下追加批注工具与签名。
-    auto& dockLayer=overlay.Add<ui::PassRow>();dockLayer.Grow();dockLayer.AlignCross(CrossAlign::Center);dockLayer.Padding(12,12);
-    dock_=&ui::Floating(dockLayer.Add<Column>());dock_->Padding(5,6);dock_->Spacing(3);
+    // 停靠边由 SetDockSide 决定（默认左侧竖排）；顶部手柄可拖到左 / 右 / 顶 / 底吸附，位置记入设置。
+    auto& dockLayer=overlay.Add<ui::DockLayer>();dockLayer_=&dockLayer;dockLayer.Grow();dockLayer.Orientation(lumen::StackPanel::Orient::Horizontal);
+    dockLayer.AlignCross(CrossAlign::Center);dockLayer.Padding(12,12);
+    dock_=&ui::Floating(dockLayer.Add<Column>());dock_->Padding(5,6);dock_->Spacing(3);dock_->AlignCross(CrossAlign::Center);
+    dockGrip_=&dock_->Add<ui::DockGrip>();dockGrip_->ToolTip(L"拖动可吸附到左 / 右 / 顶部 / 底部");dockGrip_->AccessibleName(L"移动工具坞");
+    dockGrip_->drag_start=[this](lumen::Point at){dockLayer_->BeginDrag(at);};
+    dockGrip_->drag_move=[this](lumen::Point at){dockLayer_->DragTo(at);};
+    dockGrip_->drag_end=[this](lumen::Point at){const int side=dockLayer_->SideAt(at);dockLayer_->EndDrag();SetDockSide(side,true);};
+    dockGrip_->drag_cancel=[this]{dockLayer_->EndDrag();};
     selectButton_=&DockBtn(*dock_,ui::Cursor,L"选择  ·  V",[this]{if(canvas_->ZoomBoxActive())canvas_->ZoomBox(false);SetHand(false);if(mode_==1)ChooseTool(Tool::Select);SyncDock();canvas_->Focus();});
     selectButton_->AccessibleName(L"选择");
     handButton_=&DockBtn(*dock_,ui::Hand,L"手型工具：拖动平移页面  ·  H；按住空格临时使用，V 返回选择",[this]{SetHand(!canvas_->HandTool());SyncDock();});
     handButton_->AccessibleName(L"手型工具");
     zoomBoxButton_=&DockBtn(*dock_,ui::ZoomBox,L"框选放大：在页面上拖框放大该区域  ·  Z；Shift+Z 返回",[this]{ToggleZoomBox();SyncDock();});
     zoomBoxButton_->AccessibleName(L"框选放大");
-    auto& annotationDock=dock_->Add<Column>();annotationDock.Spacing(3);annotationTools_=&annotationDock;
-    annotationDock.Add<ui::DockSeparator>();
+    auto& annotationDock=dock_->Add<Column>();annotationDock.Spacing(3);annotationDock.AlignCross(CrossAlign::Center);annotationTools_=&annotationDock;
+    dockSeparators_.push_back(&annotationDock.Add<ui::DockSeparator>());
     auto dockTool=[this,&annotationDock](Tool tool,const wchar_t* key){
         const std::wstring label=ui::ToolName(tool);
         auto& button=DockBtn(annotationDock,ui::ToolGlyph(tool),key?label+L"  ·  "+key:label,[this,tool]{SetHand(false);ChooseTool(tool);});
@@ -637,8 +646,18 @@ void Application::Build(){
     dockTool(Tool::Ink,L"D / Shift+D 切换");dockTool(Tool::Image,nullptr);dockTool(Tool::Stamp,L"K");
     signButton_=&DockBtn(annotationDock,ui::Sign,L"填写与签名：签名库、日期、✓ / ✗",[this]{SetHand(false);SignatureMenu();});
     signButton_->AccessibleName(L"签名");
+    // 颜色快捷点：显示当前工具 / 选中批注的颜色，点击在坞内展开色板，选色立即生效（精细调整仍在属性卡）。
+    dockSeparators_.push_back(&annotationDock.Add<ui::DockSeparator>());
+    colorDot_=&annotationDock.Add<ui::ColorDot>();
+    colorDot_->ToolTip(L"颜色：点击展开色板，立即应用到当前工具或选中的批注").AccessibleName(L"批注颜色");
+    colorDot_->OnClick([this]{const bool open=!colorPalette_->Visible();colorPalette_->Visible(open);colorDot_->Open(open);});
+    colorPalette_=&annotationDock.Add<Column>();colorPalette_->Spacing(3);colorPalette_->AlignCross(CrossAlign::Center);colorPalette_->Visible(false);
+    for(uint32_t rgb:ui::AnnotationColors){
+        auto& swatch=colorPalette_->Add<ui::ColorSwatch>(rgb);
+        swatch.ToolTip(L"设为此颜色").AccessibleName(L"快捷颜色");swatch.OnClick([this,rgb]{QuickColor(rgb);});
+    }
     // 顶部居中：页面模式的页面操作卡；页内编辑文字时的“完成 / 取消”卡。
-    auto& topLayer=overlay.Add<ui::PassColumn>();topLayer.Grow();topLayer.AlignCross(CrossAlign::Center);topLayer.Padding(12,12);topLayer.Spacing(8);
+    auto& topLayer=overlay.Add<ui::PassColumn>();topLayer_=&topLayer;topLayer.Grow();topLayer.AlignCross(CrossAlign::Center);topLayer.Padding(12,12);topLayer.Spacing(8);
     auto& pageCard=ui::Floating(topLayer.Add<Row>());pageCard.Padding(8,5);pageCard.Spacing(4);pageCard.AlignCross(CrossAlign::Center);pageTools_=&pageCard;
     Btn(*pageTools_,L"更多页面工具",[this]{PageToolsMenu();}).Glyph(icon::kMore);
     Btn(*pageTools_,L"旋转 90°",[this]{auto pages=SelectedPages();Task(L"旋转页面",[pages](Engine&e,const Cancel&){e.document.RotatePages(pages,90);});});
@@ -655,7 +674,7 @@ void Application::Build(){
     cancelText_=&Btn(*textBar_,L"取消",[this]{FinishText(false);});
     finishText_->Visible(false);cancelText_->Visible(false);
     // 右上：阅读模式的搜索卡；批注模式的属性卡（在下方 BuildAnnotationProperties 之前创建）。右侧留出画布滚动条的位置。
-    auto& rightLayer=overlay.Add<ui::PassColumn>();rightLayer.Grow();rightLayer.AlignCross(CrossAlign::End);rightLayer.Padding(22,12);rightLayer.Spacing(8);
+    auto& rightLayer=overlay.Add<ui::PassColumn>();rightLayer_=&rightLayer;rightLayer.Grow();rightLayer.AlignCross(CrossAlign::End);rightLayer.Padding(22,12);rightLayer.Spacing(8);
     auto& searchCard=ui::Floating(rightLayer.Add<Row>());searchCard.Padding(8,5);searchCard.Spacing(2);searchCard.AlignCross(CrossAlign::Center);readerTools_=&searchCard;
     search_=&readerTools_->Add<TextBox>().Role(TextRole::Caption).Glyph(icon::kSearch).Placeholder(L"搜索文档  ·  Ctrl+F").OnSubmit([this]{Search();});Width(*search_,220);
     search_->ToolTip(L"回车搜索；再按回车跳到下一处，Shift+回车上一处");
@@ -672,7 +691,8 @@ void Application::Build(){
     nextHit_=&Btn(*readerTools_,L"下一处",[this]{Hit(1);});nextHit_->ToolTip(L"下一处  ·  F3");
     hitLabel_=&readerTools_->Add<Label>(L"",TextRole::Caption).Secondary(true).AccessibleName(L"搜索结果位置");hitLabel_->MinSize({0,34});
     // 底部居中视图条：布局切换、适合页面 / 宽度、缩放、页码、页面配色。沉浸阅读时保留，演示时隐藏（不在 tools_ 悬浮层内）。
-    auto& viewLayer=stage.Add<ui::PassColumn>();viewLayer.Grow();viewLayer.AlignMain(MainAlign::End);viewLayer.AlignCross(CrossAlign::Center);viewLayer.Padding(12,14);
+    // 闲置约 1.8 秒后淡到 35%（效果稿“闲置淡出”）；滚动、翻页、缩放或指针靠近底部时恢复。
+    auto& viewLayer=stage.Add<ui::FadeColumn>();viewLayer_=&viewLayer;viewLayer.Grow();viewLayer.AlignMain(MainAlign::End);viewLayer.AlignCross(CrossAlign::Center);viewLayer.Padding(12,14);
     auto& viewGroup=ui::Floating(viewLayer.Add<Row>());viewGroup.Padding(6,4);viewGroup.Spacing(2);viewGroup.AlignCross(CrossAlign::Center);viewGroup_=&viewGroup;
     ViewSwitch(viewGroup,0);
     viewGroup.Add<ui::DockSeparator>(true);
@@ -685,7 +705,7 @@ void Application::Build(){
     Btn(viewGroup,L"＋",[this]{canvas_->Zoom(1.2f);}).AccessibleName(L"放大页面");
     WireZoomTools();
     canvas_->rotated_edit_blocked=[this]{status_->Text(L"视图已旋转 "+std::to_wstring(canvas_->ViewRotation())+L"°：旋转状态下不能输入或编辑文字批注。右键 → 恢复视图方向 后再编辑。");};
-    canvas_->zoom_changed=[this](float value){auto text=std::to_wstring(static_cast<int>(std::lround(value*100)))+L"%";
+    canvas_->zoom_changed=[this](float value){WakeViewBar();auto text=std::to_wstring(static_cast<int>(std::lround(value*100)))+L"%";
         if(const int r=canvas_->ViewRotation())text+=L" · ↻"+std::to_wstring(r)+L"°";if(zoomButton_->Text()!=text){zoomButton_->Text(text);zoomButton_->AccessibleName(L"页面缩放 "+text);}};
     pageBox_=&viewGroup.Add<TextBox>().Role(TextRole::Caption).MaxLength(6).AccessibleName(L"当前页码，输入后回车跳转");Width(*pageBox_,56);
     pageBox_->ToolTip(L"输入页码后回车跳转  ·  Ctrl+Shift+N");pageBox_->OnSubmit([this]{GoToPageText();});pageBox_->Visible(false);
@@ -694,6 +714,19 @@ void Application::Build(){
     viewGroup.Add<ui::DockSeparator>(true);
     toneButton_=&Btn(viewGroup,L"页面配色",[this]{ShowToneMenu();});toneButton_->Text(L"");
     toneButton_->ToolTip(L"页面配色：普通 / 护眼 / 夜间  ·  Ctrl+Alt+N 切换夜间");
+    // 状态 toast（替代常驻底部状态栏）：切换工具、完成操作时在视图条上方弹出约 2.4 秒；任务进行中保持显示并带“取消任务”。
+    auto makeToast=[this](Panel& host,float bottom)->StatusToast{
+        StatusToast t;
+        auto& layer=host.Add<ui::FadeColumn>();layer.Grow();layer.AlignMain(MainAlign::End);layer.AlignCross(CrossAlign::Center);layer.Padding(12,bottom);
+        auto& card=ui::Floating(layer.Add<Row>(),10);card.Padding(14,4);card.Spacing(8);card.AlignCross(CrossAlign::Center);card.Visible(false);
+        t.text=&card.Add<Label>(L"",TextRole::Caption);t.text->Foreground(Color::Hex(0xdddddd));t.text->MinSize({0,28});
+        t.cancel=&Btn(card,L"取消任务",[this]{RequestCancel();});t.cancel->Height(28);t.cancel->Visible(false);
+        layer.Snap(0);
+        t.layer=&layer;t.card=&card;
+        layer.settled=[layer=&layer,card=&card]{if(layer->Target()<=0)card->Visible(false);};
+        return t;
+    };
+    toasts_[0]=makeToast(stage,72);
     referencePane_=&splitBody_->Add<Column>();referencePane_->Spacing(4);referencePane_->Visible(false);referencePane_->Clip(true);
     auto& referenceHeader=referencePane_->Add<Row>();referenceHeader.Spacing(4);
     referenceTitle_=&Btn(referenceHeader,L"对照文件",[this]{ChooseReference();});referenceTitle_->Grow();
@@ -778,14 +811,18 @@ void Application::Build(){
     auto& exportActions=optionsPane.Add<Column>();exportActions.Padding(16,12);exportActions.Spacing(10);
     previewButton_=&Btn(exportActions,L"生成预览",[this]{Merge(false);},ButtonKind::Standard);
     exportButton_=&Btn(exportActions,L"合并并导出",[this]{Merge(true);},ButtonKind::Primary);
-    auto& footer=root.Add<Row>();footer.Spacing(8);footer_=&footer;
-    footer.Add<IconView>(icon::kShield).Box(20).IconSize(13).Background(Color::Hex(0x0d0d0d));
-    status_=&footer.Add<Label>(L"文件仅在本机处理",TextRole::Caption).Grow().Secondary(true);
-    cancelButton_=&Btn(footer,L"取消任务",[this]{RequestCancel();});
+    // v3：底部状态栏不再常驻（阅读区更高）。status_ 仍保存当前状态文字（测试与各功能沿用），显示改由 toast 负责。
+    auto& footer=root.Add<Row>();footer.Spacing(8);footer_=&footer;footer.Visible(false);
+    status_=&footer.Add<ui::StatusText>(L"文件仅在本机处理",TextRole::Caption);status_->Grow();status_->Secondary(true);
+    toasts_[1]=makeToast(workShell,24);
+    cancelButton_=toasts_[0].cancel;
+    status_->changed=[this]{ShowStatusToast();};
     Wire(canvas_);Wire(thumbs_);
     canvas_->exit_presentation=[this]{Present(false);};
     thumbs_->page_changed=[this](int p){Page(p,true);};
     QueueSelection();Mode(0);SetBusy(false);
+    SetDockSide(0,false);WakeViewBar();
+    window_.SetInterval(.25f,[this]{PollViewBar();});
 }
 void Application::ChooseTool(Tool tool){
     if(tool!=Tool::Select){canvas_->HideAnnotations(false);thumbs_->HideAnnotations(false);}
@@ -829,6 +866,81 @@ void Application::SyncDock(){
     if(shapeButton_->Glyph()!=ui::ToolGlyph(lastShape_))shapeButton_->Glyph(ui::ToolGlyph(lastShape_));
     markupButton_->Kind(kind(annotating&&IsMarkupTool(currentTool_)));
     shapeButton_->Kind(kind(annotating&&IsShapeTool(currentTool_)));
+    SyncColorDot();
+}
+void Application::SetDockSide(int side,bool save){
+    if(!dockLayer_)return;
+    side=std::clamp(side,0,3);dockSide_=side;
+    using Orient=lumen::StackPanel::Orient;
+    const bool vertical=side==ui::DockLayer::Left||side==ui::DockLayer::Right;
+    dockLayer_->Orientation(vertical?Orient::Horizontal:Orient::Vertical);
+    dockLayer_->AlignMain(side==ui::DockLayer::Right||side==ui::DockLayer::Bottom?MainAlign::End:MainAlign::Start);
+    dockLayer_->AlignCross(CrossAlign::Center);
+    // 右侧让出画布滚动条；底部停在视图条上方。
+    dock_->Margin(Thickness{0,0,side==ui::DockLayer::Right?10.0f:0.0f,side==ui::DockLayer::Bottom?60.0f:0.0f});
+    const Orient inner=vertical?Orient::Vertical:Orient::Horizontal;
+    dock_->Orientation(inner);dock_->Padding(vertical?5.0f:6.0f,vertical?6.0f:5.0f);
+    static_cast<lumen::StackPanel*>(annotationTools_)->Orientation(inner);
+    colorPalette_->Orientation(inner);
+    for(auto* separator:dockSeparators_)separator->Vertical(!vertical);
+    dockGrip_->Vertical(vertical);
+    // 停在右侧时搜索卡 / 属性卡左移让位；停在顶部时顶部居中卡片和右侧卡片下移让位；停在底部时 toast 上移。
+    constexpr float dockExtent=56;
+    rightLayer_->Padding(side==ui::DockLayer::Right?22.0f+dockExtent+8:22.0f,side==ui::DockLayer::Top?12.0f+dockExtent:12.0f);
+    topLayer_->Padding(12,side==ui::DockLayer::Top?12.0f+dockExtent:12.0f);
+    if(toasts_[0].layer)toasts_[0].layer->Padding(12,side==ui::DockLayer::Bottom?72.0f+dockExtent:72.0f);
+    if(save&&settings_.dockSide!=side){settings_.dockSide=side;SaveSettings();}
+}
+void Application::WakeViewBar(){
+    if(!viewLayer_)return;
+    viewWoken_=std::chrono::steady_clock::now();
+    viewLayer_->FadeTo(1,14);
+}
+void Application::PollViewBar(){
+    // 闲置淡出：指针在视图条附近、页码框有焦点时保持完全不透明；否则距上次活动约 1.8 秒后淡到 35%（仍可点击）。
+    if(!viewLayer_||!viewGroup_||!viewGroup_->Visible())return;
+    bool keep=pageBox_&&pageBox_->HasFocus();
+    HWND hwnd=static_cast<HWND>(window_.NativeHandle());POINT pt{};
+    if(!keep&&hwnd&&GetForegroundWindow()==hwnd&&GetCursorPos(&pt)&&WindowFromPoint(pt)==hwnd&&ScreenToClient(hwnd,&pt)){
+        const UINT dpi=GetDpiForWindow(hwnd);const float scale=dpi?dpi/96.0f:1.0f;
+        keep=viewGroup_->AbsoluteBounds().Inset(-24,-24).Contains(lumen::Point{pt.x/scale,pt.y/scale});
+    }
+    if(keep){WakeViewBar();return;}
+    if(viewLayer_->Target()>.5f&&std::chrono::steady_clock::now()-viewWoken_>std::chrono::milliseconds(1800))viewLayer_->FadeTo(.35f,6);
+}
+void Application::SyncColorDot(){
+    if(!colorDot_||!colorPalette_)return;
+    auto it=std::find_if(annotations_.begin(),annotations_.end(),[this](const auto& a){return a.id==annotation_;});
+    const bool selected=annotation_>=0&&it!=annotations_.end();
+    const Tool type=selected?it->type:currentTool_;
+    const bool colorable=type!=Tool::Select&&type!=Tool::Text&&type!=Tool::Image&&!(selected&&it->readOnly);
+    colorDot_->Rgb(selected?it->style.color:toolStyles_[static_cast<size_t>(type)].color);
+    colorDot_->Enabled(colorable&&!busy_);
+    colorDot_->ToolTip(colorable?L"颜色：点击展开色板，立即应用到当前工具或选中的批注":L"颜色：先选择高亮、形状、手绘等工具，或选中一个批注");
+    if(!colorable&&colorPalette_->Visible()){colorPalette_->Visible(false);colorDot_->Open(false);}
+}
+void Application::ShowStatusToast(){
+    if(!status_||!toasts_[0].layer||!toasts_[1].layer)return;
+    if(presenting_){HideStatusToast(true);return;}
+    const auto& text=status_->Text();
+    if(text.empty()){HideStatusToast(false);return;}
+    const bool stage=readPane_&&readPane_->Visible();
+    auto& shown=toasts_[stage?0:1];auto& other=toasts_[stage?1:0];
+    other.layer->Snap(0);other.card->Visible(false);
+    if(shown.text->Text()!=text)shown.text->Text(text);
+    shown.card->Visible(true);shown.layer->FadeTo(1,16);
+    if(toastTimer_)window_.ClearTimer(toastTimer_);
+    toastTimer_=window_.SetTimeout(2.4f,[this]{toastTimer_={};HideStatusToast(false);});
+}
+void Application::HideStatusToast(bool immediate){
+    if(toastTimer_){window_.ClearTimer(toastTimer_);toastTimer_={};}
+    // 任务进行中（合并有自己的进度卡，除外）保持显示，结束后再淡出。
+    if(!immediate&&busy_&&!mergeRunning_){toastTimer_=window_.SetTimeout(.6f,[this]{toastTimer_={};HideStatusToast(false);});return;}
+    for(auto& t:toasts_){
+        if(!t.layer)continue;
+        if(immediate){t.layer->Snap(0);t.card->Visible(false);}
+        else t.layer->FadeTo(0,8);
+    }
 }
 void Application::ToolGroupMenu(lumen::Button& anchor,std::initializer_list<Tool> tools){
     Menu menu;
@@ -879,13 +991,13 @@ void Application::SetBusy(bool value,std::wstring caption){
     for(int i=0;i<4;++i)modes_[i]->Enabled(!value&&(loaded_||i==0||i==3));
     undo_->Enabled(!value&&loaded_&&info_.canUndo);redo_->Enabled(!value&&loaded_&&info_.canRedo);
     save_->Enabled(!value&&loaded_);properties_->Enabled(!value&&loaded_);
-    canvas_->Editable(!value);thumbs_->Editable(!value);cancelButton_->Visible(value&&!mergeRunning_);
+    canvas_->Editable(!value);thumbs_->Editable(!value);for(auto& t:toasts_)if(t.cancel)t.cancel->Visible(value&&!mergeRunning_);SyncColorDot();
     const bool reading=mode_!=3&&loaded_&&!home_;
     readPane_->Visible(reading);welcomePane_->Visible(mode_!=3&&!reading&&!opening_);openingPane_->Visible(mode_!=3&&!reading&&opening_);tools_->Visible(reading);undo_->Visible(loaded_);redo_->Visible(loaded_);
     homeButton_->Visible(loaded_);copyPageButton_->Visible(loaded_);printButton_->Visible(loaded_);viewGroup_->Visible(reading);homeButton_->Kind(home_&&mode_!=3?ButtonKind::Standard:ButtonKind::Subtle);
     header_->Visible(!readingMode_&&!presenting_);rail_->Visible(!readingMode_&&!presenting_);if(readingMode_||presenting_){tools_->Visible(false);sidebar_->Visible(false);}
     SyncDocumentTabs();
-    if(presenting_){footer_->Visible(false);previewBar_->Visible(false);viewGroup_->Visible(false);}
+    if(presenting_){footer_->Visible(false);previewBar_->Visible(false);viewGroup_->Visible(false);HideStatusToast(true);}
     if(!caption.empty())status_->Text(caption);
 }
 void Application::Fail(std::wstring message){message=FriendlyConversionError(std::move(message));log::Error(message);SetBusy(false,L"操作未完成");window_.Alert(L"无法完成操作",message);}
@@ -1296,7 +1408,7 @@ void Application::Wire(PdfCanvas* c){
         }
         enqueue(std::move(job));
     };
-    c->page_changed=[this](int p){if(!switchingDocuments_)Page(p);};
+    c->page_changed=[this,c](int p){if(c==canvas_)WakeViewBar();if(!switchingDocuments_)Page(p);};
     if(c==canvas_){
         c->pages_selected=[this](size_t n){PageSelectionHint(n);};
         c->delete_pages=[this]{if(loaded_&&!busy_&&mode_==2)DeleteSelectedPages();};
@@ -1381,7 +1493,7 @@ void Application::Wire(PdfCanvas* c){
         c->redact_escape=[this]{ExitRedaction(false);};
     }
     c->link_hover=[this](const Link* link){
-        if(!link){if(!linkStatus_.empty()&&status_->Text()==linkStatus_)status_->Text(statusBeforeLink_);linkStatus_.clear();return;}
+        if(!link){if(!linkStatus_.empty()&&status_->Text()==linkStatus_){status_->Quiet(statusBeforeLink_);HideStatusToast(false);}linkStatus_.clear();return;}
         if(linkStatus_.empty())statusBeforeLink_=status_->Text();
         linkStatus_=link->External()?L"链接 · "+link->uri:L"单击跳转到第 "+std::to_wstring(link->page+1)+L" 页";
         status_->Text(linkStatus_);
@@ -1803,9 +1915,11 @@ void Application::LoadSettings(){
     wchar_t forced[8]{};
     if(GetEnvironmentVariableW(L"LPDF_TONE",forced,8))settings_.tone=std::clamp(_wtoi(forced),0,2);
     if(GetEnvironmentVariableW(L"LPDF_LAYOUT",forced,8))settings_.layout=std::clamp(_wtoi(forced),0,2);
+    if(GetEnvironmentVariableW(L"LPDF_DOCK_SIDE",forced,8))settings_.dockSide=std::clamp(_wtoi(forced),0,3);
     SetTone(static_cast<PageTone>(settings_.tone),false);ApplyLayout(settings_.layout,false);
     SetSidebarWidth(static_cast<float>(settings_.sidebarWidth),false);SetPaged(settings_.paged,false);
     if(settings_.sidebarTab!=sidePanel_){const int tab=settings_.sidebarTab;sideTabs_->SelectedIndex(tab);SidePanel(tab);}
+    SetDockSide(settings_.dockSide,false);
 }
 void Application::SaveSettings(){
     settings_.tone=static_cast<int>(tone_);
@@ -2632,7 +2746,7 @@ void Application::Present(bool on){
         if(cursorHidden_){ShowCursor(TRUE);cursorHidden_=false;}
         canvas_->Presenting(false);
         root.Padding(16,12);root.Spacing(12);root.Background(Color::Hex(0x0d0d0d));readPane_->Spacing(8);
-        footer_->Visible(true);previewBar_->Visible(presentState_.preview);
+        previewBar_->Visible(presentState_.preview);
         SetBusy(false);sidebar_->Visible(presentState_.sidebar&&!readingMode_);
         if(!presentState_.fullScreen&&fullScreen_)FullScreen();
         if(presentState_.split)SetSplit(presentState_.split,presentState_.reference);

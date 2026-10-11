@@ -168,10 +168,11 @@ int main(){
             AppSettings d;Check(d.tone==0&&d.layout==0&&d.restorePosition&&!d.externalNewWindow&&d.exportDpi==150,"settings defaults");
             Check(d.sidebarWidth==260&&d.sidebarTab==0&&!d.paged&&!d.autoReload,"reading settings defaults");
             AppSettings s;s.tone=2;s.layout=1;s.defaultFit=1;s.restorePosition=false;s.externalNewWindow=true;s.logging=false;s.exportDpi=300;s.askedDefault=true;
-            s.sidebarWidth=333;s.sidebarTab=2;s.paged=true;s.autoReload=true;
+            s.sidebarWidth=333;s.sidebarTab=2;s.paged=true;s.autoReload=true;s.dockSide=3;
             Check(AppSettings::Parse(s.Serialize())==s,"settings round trip");
             const auto clamped=AppSettings::Parse("sidebar_width=5000\nsidebar_tab=9\npaged=7\n");
             Check(clamped.sidebarWidth==600&&clamped.sidebarTab==3&&clamped.paged,"reading settings clamped");
+            Check(AppSettings{}.dockSide==0&&AppSettings::Parse("dock_side=9\n").dockSide==3&&AppSettings::Parse("dock_side=-2\n").dockSide==0,"dock side default and clamp");
             const auto odd=AppSettings::Parse("lumen-settings 1\r\ntone=9\r\nlayout=-4\r\nexport_dpi=abc\r\nfuture=1\r\nbroken\r\nexport_dpi=5000\r\n");
             Check(odd.tone==2&&odd.layout==0&&odd.exportDpi==600,"settings clamp and ignore unknown");
             Check(AppSettings::Parse("tone=1\n")==[]{AppSettings a;a.tone=1;return a;}(),"legacy tone-only file");

@@ -51,7 +51,7 @@ void Application::BuildAnnotationProperties(){
     });
     colorGroup_=&Group(*propEditor_,L"颜色");
     auto& palette=colorGroup_->Add<Row>();palette.Spacing(6);
-    for(auto rgb:{0xd33445u,0xf2a33cu,0xffd54au,0x36a56du,0x2864dcu,0x6d4fd3u}){
+    for(uint32_t rgb:ui::AnnotationColors){
         auto& swatch=palette.Add<ui::ColorSwatch>(rgb);swatch.AccessibleName(L"颜色 "+Hex(rgb)).ToolTip(Hex(rgb));
         swatch.OnClick([this,rgb]{color_->Text(Hex(rgb));for(auto [button,value]:colorButtons_)static_cast<ui::ColorSwatch*>(button)->Active(value==rgb);});
         colorButtons_.push_back({&swatch,rgb});
@@ -125,6 +125,7 @@ void Application::ShowProperties(const Annotation& a,bool existing){
     lineStyle_->SelectedIndex(a.style.dashed?1:0);fill_->Checked(a.style.filled);
     startEnding_->SelectedIndex(EndingIndex(a.style.startEnding));endEnding_->SelectedIndex(EndingIndex(a.style.endEnding));
     for(auto [button,rgb]:colorButtons_)static_cast<ui::ColorSwatch*>(button)->Active(rgb==a.style.color);
+    SyncColorDot();
 }
 void Application::Select(int p,int id){
     page_=p;annotation_=id;
@@ -135,6 +136,22 @@ void Application::Select(int p,int id){
         Annotation a;a.type=currentTool_;a.id=-1;a.style=toolStyles_[static_cast<size_t>(a.type)];a.opacity=toolOpacities_[static_cast<size_t>(a.type)];a.fontSize=defaultFont_;
         ShowProperties(a,false);
     }else{propEditor_->Visible(false);propEmpty_->Visible(true);propLabel_->Text(L"批注属性");}
+    SyncColorDot();
+}
+// 工具坞颜色快捷点：等同于在属性卡点色块后“应用修改 / 设为新建属性”，其它属性保持属性卡中的当前值。
+void Application::QuickColor(uint32_t rgb){
+    colorPalette_->Visible(false);colorDot_->Open(false);
+    if(busy_||textEditor_.Active())return;
+    auto it=std::find_if(annotations_.begin(),annotations_.end(),[this](const auto& a){return a.id==annotation_;});
+    const bool selected=annotation_>=0&&it!=annotations_.end();
+    const Tool type=selected?it->type:currentTool_;
+    if(type==Tool::Select){status_->Text(L"先选择批注工具或选中一个批注，再设置颜色");return;}
+    if(type==Tool::Text||type==Tool::Image){status_->Text(L"文字框请用格式栏设置文字颜色；图片没有颜色属性");return;}
+    if(selected&&it->readOnly){status_->Text(L"此批注被锁定，不能修改。");return;}
+    color_->Text(Hex(rgb));
+    for(auto [button,value]:colorButtons_)static_cast<ui::ColorSwatch*>(button)->Active(value==rgb);
+    colorDot_->Rgb(rgb);
+    Props();
 }
 void Application::PickAnnotationColor(bool fill){
     static COLORREF custom[16]{};

@@ -26,6 +26,7 @@ AppSettings AppSettings::Parse(std::string_view text){
         else if(key=="sidebar_width")s.sidebarWidth=number(value,180,600,s.sidebarWidth);
         else if(key=="sidebar_tab")s.sidebarTab=number(value,0,3,s.sidebarTab);
         else if(key=="paged")s.paged=number(value,0,1,0)!=0;
+        else if(key=="dock_side")s.dockSide=number(value,0,3,0);
         else if(key=="auto_reload")s.autoReload=number(value,0,1,0)!=0;
         else if(key=="speech_rate")s.speechRate=number(value,-10,10,0);
         else if(key=="speech_voice")s.speechVoice=value;
@@ -39,7 +40,7 @@ std::string AppSettings::Serialize()const{
     std::ostringstream out;
     out<<"lumen-settings 1\n"<<"tone="<<tone<<"\nlayout="<<layout<<"\nfit="<<defaultFit<<"\nrestore="<<(restorePosition?1:0)
        <<"\nexternal_new_window="<<(externalNewWindow?1:0)<<"\nlogging="<<(logging?1:0)<<"\nexport_dpi="<<exportDpi<<"\nasked_default="<<(askedDefault?1:0)
-       <<"\nsidebar_width="<<sidebarWidth<<"\nsidebar_tab="<<sidebarTab<<"\npaged="<<(paged?1:0)<<"\nauto_reload="<<(autoReload?1:0)<<"\nspeech_rate="<<speechRate<<"\nspeech_voice="<<speechVoice<<"\nauto_update="<<(autoUpdate?1:0)<<"\nlast_update_check="<<lastUpdateCheck<<"\nskip_version="<<skipVersion<<"\n";
+       <<"\nsidebar_width="<<sidebarWidth<<"\nsidebar_tab="<<sidebarTab<<"\npaged="<<(paged?1:0)<<"\nauto_reload="<<(autoReload?1:0)<<"\nspeech_rate="<<speechRate<<"\nspeech_voice="<<speechVoice<<"\nauto_update="<<(autoUpdate?1:0)<<"\nlast_update_check="<<lastUpdateCheck<<"\nskip_version="<<skipVersion<<"\ndock_side="<<dockSide<<"\n";
     return out.str();
 }
 AppSettings LoadSettingsFile(const std::filesystem::path& file){

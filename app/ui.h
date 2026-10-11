@@ -7,6 +7,8 @@
 #include <lumen/Icons.h>
 #include <lumen/IconView.h>
 #include <lumen/Panel.h>
+#include <lumen/Animate.h>
+#include <functional>
 #include <cmath>
 #include <limits>
 namespace lpdf::ui {
@@ -166,6 +168,8 @@ protected:
 class DockSeparator final:public lumen::Control{
 public:
     explicit DockSeparator(bool vertical=false):vertical_(vertical){}
+    // 工具坞吸附到顶部 / 底部时改为横排，分隔线随之改成竖线。
+    void Vertical(bool value){if(vertical_==value)return;vertical_=value;RelayoutParent();Invalidate();}
 protected:
     lumen::Size Measure(lumen::Size,const lumen::Theme&)override{return vertical_?lumen::Size{9,22}:lumen::Size{30,9};}
     void Draw(lumen::Painter& p,const lumen::Theme&)override{
@@ -205,5 +209,136 @@ protected:
     }
 private:
     bool active_{};
+};
+// 批注常用色（属性卡色板与工具坞颜色快捷点共用）。
+inline constexpr uint32_t AnnotationColors[]{0xd33445u,0xf2a33cu,0xffd54au,0x36a56du,0x2864dcu,0x6d4fd3u};
+// 工具坞拖动手柄：按住拖动，松开时吸附到最近的一边（左 / 右 / 顶 / 底）。坐标均为窗口 DIP。
+// 拖动期间工具坞本身不重新布局，只由 DockLayer 平移绘制，松开后才改布局。
+class DockGrip final:public lumen::Control{
+public:
+    std::function<void(lumen::Point)> drag_start,drag_move,drag_end;
+    std::function<void()> drag_cancel;
+    void Vertical(bool value){if(vertical_==value)return;vertical_=value;RelayoutParent();Invalidate();}
+    bool Dragging()const noexcept{return moved_;}
+protected:
+    lumen::Size Measure(lumen::Size,const lumen::Theme&)override{return vertical_?lumen::Size{36,14}:lumen::Size{14,36};}
+    void Draw(lumen::Painter& p,const lumen::Theme&)override{
+        // 2×3 小圆点；竖排工具坞横向排列，横排工具坞纵向排列。
+        const float cx=absolute_.x+absolute_.w/2,cy=absolute_.y+absolute_.h/2;
+        const auto color=lumen::Color::Hex(0xffffff,hover_||moved_?.62f:.30f);
+        for(int i=-1;i<=1;++i)for(int j=0;j<2;++j){
+            const float a=i*5.0f,b=j?2.5f:-2.5f;
+            const float x=vertical_?cx+a:cx+b,y=vertical_?cy+b:cy+a;
+            p.FillRoundedRect({x-1.2f,y-1.2f,2.4f,2.4f},1.2f,color);
+        }
+    }
+    lumen::CursorShape CursorAt(lumen::Point)const override{return lumen::CursorShape::SizeAll;}
+    void OnMouseEnter()override{lumen::Control::OnMouseEnter();hover_=true;Invalidate();}
+    void OnMouseLeave()override{lumen::Control::OnMouseLeave();hover_=false;Invalidate();}
+    void OnMouseDown(lumen::Point local,uint32_t buttons)override{
+        if(!(buttons&1u))return;   // MK_LBUTTON：只响应左键
+        pressed_=true;moved_=false;start_={absolute_.x+local.x,absolute_.y+local.y};
+    }
+    void OnMouseMove(lumen::Point local,uint32_t buttons)override{
+        if(!pressed_)return;
+        if(!(buttons&1u)){Cancel();return;}   // 捕获丢失（如弹出对话框）后不再跟随
+        const lumen::Point at{absolute_.x+local.x,absolute_.y+local.y};
+        if(!moved_){
+            const float dx=at.x-start_.x,dy=at.y-start_.y;
+            if(dx*dx+dy*dy<16)return;   // 4 DIP 以内视为单击，不开始拖动
+            moved_=true;if(drag_start)drag_start(start_);
+        }
+        if(drag_move)drag_move(at);
+    }
+    void OnMouseUp(lumen::Point local,uint32_t)override{
+        if(!pressed_)return;
+        pressed_=false;
+        if(moved_){moved_=false;Invalidate();if(drag_end)drag_end({absolute_.x+local.x,absolute_.y+local.y});}
+    }
+    bool OnKey(uint32_t vk)override{if(vk==0x1B&&moved_){Cancel();return true;}return false;}   // Esc 取消拖动
+private:
+    void Cancel(){const bool was=moved_;pressed_=moved_=false;Invalidate();if(was&&drag_cancel)drag_cancel();}
+    bool vertical_{true},hover_{},pressed_{},moved_{};
+    lumen::Point start_{};
+};
+// 工具坞所在的穿透层：方向 / 对齐决定工具坞停靠在哪一边；拖动时平移绘制工具坞并画出四个吸附区。
+class DockLayer final:public lumen::StackPanel{
+public:
+    enum Side{Left=0,Right=1,Top=2,Bottom=3};
+    void BeginDrag(lumen::Point at){dragging_=true;origin_=at;offset_={};hot_=SideAt(at);Invalidate();}
+    void DragTo(lumen::Point at){offset_={at.x-origin_.x,at.y-origin_.y};hot_=SideAt(at);Invalidate();}
+    void EndDrag(){dragging_=false;offset_={};hot_=-1;Invalidate();}
+    // 离指针最近的一边（与效果稿一致：比较到四边的距离）。
+    int SideAt(lumen::Point at)const{
+        const float x=at.x-absolute_.x,y=at.y-absolute_.y;
+        const float d[4]{x,absolute_.w-x,y,absolute_.h-y};
+        int best=0;for(int i=1;i<4;++i)if(d[i]<d[best])best=i;
+        return best;
+    }
+    void PushChildDraw(lumen::Painter& p)const override{pushed_=dragging_;if(pushed_)p.PushTranslate(offset_.x,offset_.y);}
+    void PopChildDraw(lumen::Painter& p)const override{if(pushed_)p.PopTransform();pushed_=false;}
+protected:
+    bool HitTransparent()const noexcept override{return true;}
+    void Draw(lumen::Painter& p,const lumen::Theme& theme)override{
+        lumen::StackPanel::Draw(p,theme);
+        if(!dragging_)return;
+        const auto& a=absolute_;
+        const float sideH=std::max(0.0f,a.h-140),topW=std::max(0.0f,a.w-180);
+        const lumen::Rect zones[4]{{a.x+8,a.y+60,64,sideH},{a.Right()-72,a.y+60,64,sideH},{a.x+90,a.y+6,topW,60},{a.x+90,a.Bottom()-140,topW,60}};
+        for(int i=0;i<4;++i){
+            if(i==hot_){
+                p.FillRoundedRect(zones[i],16,lumen::Color::Hex(0x2f6fe4,.10f));
+                p.StrokeRoundedRect(zones[i].Inset(1,1),15,lumen::Color::Hex(0x5b8ff0,.75f),2);
+            }else p.StrokeRoundedRect(zones[i].Inset(.5f,.5f),16,lumen::Color::Hex(0xffffff,.10f),1);
+        }
+    }
+private:
+    bool dragging_{};int hot_{-1};
+    mutable bool pushed_{};
+    lumen::Point origin_{},offset_{};
+};
+// 整体淡入淡出的穿透列（底部视图条闲置淡出、toast 提示）。透明度作用于全部子控件。
+class FadeColumn final:public lumen::Column{
+public:
+    void FadeTo(float target,float speed=12){
+        target=std::clamp(target,0.0f,1.0f);speed_=speed;
+        if(target_==target&&std::abs(alpha_-target)<.002f)return;
+        target_=target;Animate();
+    }
+    void Snap(float value){alpha_=target_=std::clamp(value,0.0f,1.0f);Invalidate();}
+    float Alpha()const noexcept{return alpha_;}
+    float Target()const noexcept{return target_;}
+    std::function<void()> settled;   // 到达目标透明度时回调（淡出完毕后隐藏内容，避免透明控件仍可点击）
+    void PushChildDraw(lumen::Painter& p)const override{p.PushOpacity(alpha_);}
+    void PopChildDraw(lumen::Painter& p)const override{p.PopOpacity();}
+protected:
+    bool HitTransparent()const noexcept override{return true;}
+    bool OnAnimate(float dt)override{
+        const bool base=lumen::Column::OnAnimate(dt);
+        const bool moving=lumen::EaseTo(alpha_,target_,dt,speed_);
+        Invalidate();
+        if(!moving){alpha_=target_;if(settled)settled();}
+        return base||moving;
+    }
+private:
+    float alpha_{1},target_{1},speed_{12};
+};
+// 工具坞颜色快捷点：显示当前工具 / 选中批注的颜色，点击展开色板。
+class ColorDot final:public lumen::Button{
+public:
+    ColorDot():Button(L"",lumen::ButtonKind::Subtle){Height(36);MinSize({36,36});MaxSize({36,36});}
+    void Rgb(uint32_t rgb){if(rgb_==rgb)return;rgb_=rgb;Invalidate();}
+    uint32_t Rgb()const noexcept{return rgb_;}
+    void Open(bool value){if(open_==value)return;open_=value;Invalidate();}
+protected:
+    void Draw(lumen::Painter& p,const lumen::Theme& t)override{
+        Button::Draw(p,t);
+        const bool on=Enabled();
+        const lumen::Rect r{absolute_.x+(absolute_.w-18)/2,absolute_.y+(absolute_.h-18)/2,18,18};
+        p.FillRoundedRect(r,9,lumen::Color::Hex(rgb_,on?1.0f:.35f));
+        p.StrokeRoundedRect(r.Inset(-2.5f,-2.5f),11.5f,lumen::Color::Hex(0xffffff,open_?.85f:on?.30f:.12f),open_?1.5f:1);
+    }
+private:
+    uint32_t rgb_{0xd33445};bool open_{};
 };
 }

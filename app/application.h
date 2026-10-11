@@ -11,6 +11,7 @@
 #include "print_job.h"
 #include "clipboard_image.h"
 #include "app_settings.h"
+#include "status_text.h"
 #include <memory>
 #include "core/signature.h"
 #include <lumen/ProgressBar.h>
@@ -31,6 +32,7 @@
 #include <lumen/Segmented.h>
 namespace lpdf {
 class SpeechPlayer;
+namespace ui {class DockLayer;class DockGrip;class DockSeparator;class ColorDot;class FadeColumn;}
 std::wstring FriendlyConversionError(std::wstring error);
 // 外部修改检测用的文件戳：最后写入时间 + 大小。
 struct FileStamp { uint64_t time{}, size{}; bool operator==(const FileStamp&) const = default; };
@@ -53,6 +55,14 @@ private:
     void SetHand(bool on);
     // v3 悬浮工具坞：按当前手型 / 框选放大 / 批注工具刷新各按钮的选中态与分组按钮图标。
     void SyncDock();
+    // v3 悬浮层补充交互：工具坞拖动吸附、视图条闲置淡出、颜色快捷点、状态 toast。
+    void SetDockSide(int side,bool save);
+    void WakeViewBar();
+    void PollViewBar();
+    void SyncColorDot();
+    void QuickColor(uint32_t rgb);
+    void ShowStatusToast();
+    void HideStatusToast(bool immediate);
     // 工具坞分组按钮（标记 / 形状）：再次点击已选中的分组时弹出组内工具菜单。
     void ToolGroupMenu(lumen::Button& anchor,std::initializer_list<Tool> tools);
     void ToolKey(Tool tool);
@@ -451,12 +461,26 @@ private:
     lumen::Panel *tools_{},*readerTools_{},*annotationTools_{},*pageTools_{};
     lumen::Row* header_{};
     lumen::Column *rail_{},*dock_{};   // 左侧模式栏、左侧悬浮工具坞
-    lumen::Row* textBar_{};            // 页内编辑文字时顶部居中的“完成 / 取消”卡片
+    lumen::Row* textBar_{};
+    ui::DockLayer* dockLayer_{};       // 工具坞所在穿透层（决定停靠边，拖动时平移绘制）
+    ui::DockGrip* dockGrip_{};
+    std::vector<ui::DockSeparator*> dockSeparators_;
+    lumen::StackPanel *colorPalette_{},*rightLayer_{},*topLayer_{};
+    ui::ColorDot* colorDot_{};
+    int dockSide_{0};                  // 0 左 1 右 2 顶 3 底
+    ui::FadeColumn* viewLayer_{};      // 底部视图条外层：闲置时淡到 35%
+    lumen::Window::TimerId viewIdleTimer_{};
+    std::chrono::steady_clock::time_point viewWoken_{};
+    // 状态 toast：[0] 叠在画布底部（阅读 / 批注 / 页面），[1] 叠在工作区底部（主页 / 合并）。
+    struct StatusToast {ui::FadeColumn* layer{};lumen::Panel* card{};lumen::Label* text{};lumen::Button* cancel{};};
+    std::array<StatusToast,2> toasts_{};
+    lumen::Window::TimerId toastTimer_{};            // 页内编辑文字时顶部居中的“完成 / 取消”卡片
     lumen::Button *selectButton_{},*zoomBoxButton_{},*markupButton_{},*shapeButton_{},*printButton_{},*copyPageButton_{};
     std::wstring windowTitle_{L"LumenPDF"};   // 完整窗口标题（任务栏 / Alt+Tab）；标签显示在标题栏时标题栏本身不再重复文件名
     PdfCanvas *canvas_{},*thumbs_{};
     lumen::ListView *outline_{},*queueList_{};
-    lumen::Label *name_{},*status_{},*pageLabel_{},*propLabel_{},*mergeStatus_{},*hitLabel_{},*titleSep_{},*pageHint_{};
+    ui::StatusText* status_{};
+    lumen::Label *name_{},*pageLabel_{},*propLabel_{},*mergeStatus_{},*hitLabel_{},*titleSep_{},*pageHint_{};
     lumen::Button *zoomButton_{},*prevHit_{},*nextHit_{};
     std::wstring lastQuery_;
     lumen::TextBox* pageBox_{};

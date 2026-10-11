@@ -22,6 +22,7 @@ struct AppSettings {
     bool autoUpdate{true};     // 自动检查更新（启动后、每天最多一次）
     long long lastUpdateCheck{0}; // 上次检查更新的时间（Unix 秒）
     std::string skipVersion;   // 用户选择“跳过此版本”的版本号
+    int dockSide{0};           // 悬浮工具坞停靠边：0 左 1 右 2 顶 3 底（拖动手柄吸附后记住）
     static AppSettings Parse(std::string_view text);
     std::string Serialize() const;
     bool operator==(const AppSettings&) const = default;
