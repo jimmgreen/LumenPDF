@@ -39,7 +39,7 @@ std::wstring Application::MagnifierHint()const{
 }
 
 void Application::WireZoomTools(){
-    canvas_->zoom_box_changed=[this](bool on){status_->Text(on?L"框选放大：在页面上拖一个框放大到该区域（单击 = 放大 2 倍）  ·  Esc 取消":L"");};
+    canvas_->zoom_box_changed=[this](bool on){SyncDock();status_->Text(on?L"框选放大：在页面上拖一个框放大到该区域（单击 = 放大 2 倍）  ·  Esc 取消":L"");};
     canvas_->box_zoomed=[this](float zoom){status_->Text(L"已放大到 "+std::to_wstring(static_cast<int>(std::lround(zoom*100)))+L"%  ·  Shift+Z 返回之前的缩放");};
     canvas_->magnifier_changed=[this](bool on){status_->Text(on?MagnifierHint():std::wstring(L"放大镜已关闭"));};
 }

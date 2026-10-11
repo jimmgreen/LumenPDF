@@ -6,12 +6,15 @@
 #include <lumen/Painter.h>
 #include <lumen/Icons.h>
 #include <lumen/IconView.h>
+#include <lumen/Panel.h>
+#include <cmath>
+#include <limits>
 namespace lpdf::ui {
 inline constexpr float GlowIntensity=.18f;
 inline constexpr wchar_t Cursor[]=L"\uF101",Text[]=L"\uF102",Marker[]=L"\uF103",Rectangle[]=L"\uF104",
     Arrow[]=L"\uF105",Ink[]=L"\uF106",Fit[]=L"\uF107",Merge[]=L"\uF108",
     PdfFile[]=L"\uF109",WordFile[]=L"\uF10A",TextFile[]=L"\uF10B",Underline[]=L"\uF10C",StrikeOut[]=L"\uF10D",
-    Ellipse[]=L"\uF10E",Line[]=L"\uF10F",Stamp[]=L"\uF110",Compress[]=L"\uF111",Split[]=L"\uF112",Watermark[]=L"\uF113",Hand[]=L"\uF114",Sign[]=L"\uF115",ExcelFile[]=L"\uF116",SlidesFile[]=L"\uF117";
+    Ellipse[]=L"\uF10E",Line[]=L"\uF10F",Stamp[]=L"\uF110",Compress[]=L"\uF111",Split[]=L"\uF112",Watermark[]=L"\uF113",Hand[]=L"\uF114",Sign[]=L"\uF115",ExcelFile[]=L"\uF116",SlidesFile[]=L"\uF117",ZoomBox[]=L"\uF118";
 inline void RegisterIcons(){
     using lumen::icon::Register;
     Register(Cursor[0],"M48 28 L198 136 L126 148 L92 216 Z M126 148 L166 212",false,false);
@@ -37,6 +40,7 @@ inline void RegisterIcons(){
     Register(ExcelFile[0],"M48 24 H160 L208 72 V232 H48 Z M160 24 V72 H208 M84 112 L164 200 M164 112 L84 200",false,false);
     Register(SlidesFile[0],"M48 24 H160 L208 72 V232 H48 Z M160 24 V72 H208 M96 204 V112 H136 C176 112 176 164 136 164 H96",false,false);
     Register(TextFile[0],"M48 24 H160 L208 72 V232 H48 Z M160 24 V72 H208 M80 112 H176 M80 144 H176 M80 176 H176 M80 208 H140",false,false);
+    Register(ZoomBox[0],"M108 36 C148 36 180 68 180 108 C180 148 148 180 108 180 C68 180 36 148 36 108 C36 68 68 36 108 36 Z M160 160 L220 220 M80 108 H136 M108 80 V136",false,false);
 }
 inline std::wstring_view FileGlyph(InputFileKind kind){
     switch(kind){case InputFileKind::Pdf:return PdfFile;case InputFileKind::Word:return WordFile;
@@ -134,5 +138,72 @@ protected:
         p.DrawIcon(lumen::icon::kAdd,{x+78,y+78,30,30},18,lumen::Color::Hex(0xffffff));
     }
     bool HitTransparent()const noexcept override{return true;}
+};
+// ---- v3 界面：悬浮工具层与左侧模式栏（设计稿见 docs/ui-mockup/floating-tools.html）----
+// 穿透容器：自身空白处不接收鼠标，点击 / 滚轮落到下面的画布或标题栏拖动区；子控件照常命中。
+class PassRow final:public lumen::Row{
+protected:
+    bool HitTransparent()const noexcept override{return true;}
+};
+class PassColumn final:public lumen::Column{
+protected:
+    bool HitTransparent()const noexcept override{return true;}
+};
+class PassStack final:public lumen::ZStack{
+protected:
+    bool HitTransparent()const noexcept override{return true;}
+};
+// 按内容高度测量、但不超过可用高度的列（悬浮属性卡：内容少时贴合，内容多时内部 ScrollViewer 滚动）。
+class ClampColumn final:public lumen::Column{
+protected:
+    lumen::Size Measure(lumen::Size available,const lumen::Theme& theme)override{
+        lumen::Size size=Column::Measure({available.w,std::numeric_limits<float>::infinity()},theme);
+        if(std::isfinite(available.h))size.h=std::min(size.h,available.h);
+        return size;
+    }
+};
+// 悬浮卡片里的细分隔线（横向用于竖排工具坞，竖向用于横排视图条）。
+class DockSeparator final:public lumen::Control{
+public:
+    explicit DockSeparator(bool vertical=false):vertical_(vertical){}
+protected:
+    lumen::Size Measure(lumen::Size,const lumen::Theme&)override{return vertical_?lumen::Size{9,22}:lumen::Size{30,9};}
+    void Draw(lumen::Painter& p,const lumen::Theme&)override{
+        const auto color=lumen::Color::Hex(0xffffff,.12f);
+        if(vertical_)p.FillRect({absolute_.x+4,absolute_.y+3,1,absolute_.h-6},color);
+        else p.FillRect({absolute_.x+5,absolute_.y+4,absolute_.w-10,1},color);
+    }
+    bool HitTransparent()const noexcept override{return true;}
+private:
+    bool vertical_;
+};
+// 悬浮卡片统一外观：深色半透明底 + 细描边，叠在白色页面上也有清楚的边界。
+template<class P> P& Floating(P& panel,float radius=14){
+    panel.Card(lumen::Color::Hex(0x1f1f1f,.96f),lumen::Color::Hex(0x3a3a3a),radius);
+    return panel;
+}
+// 左侧模式栏条目：图标在上、文字在下；选中项用蓝色胶囊衬底，与顶部标签（卡片式）和侧栏分段控件（白色滑块）形态区分。
+class RailButton final:public lumen::Button{
+public:
+    explicit RailButton(std::wstring_view label):Button(label,lumen::ButtonKind::Subtle){}
+    void Active(bool value){if(active_==value)return;active_=value;Invalidate();}
+    bool Active()const noexcept{return active_;}
+protected:
+    lumen::Size Measure(lumen::Size,const lumen::Theme&)override{return {64,60};}
+    void Draw(lumen::Painter& p,const lumen::Theme& theme)override{
+        const bool enabled=Enabled();
+        const float hover=enabled?glow_t_:0.0f;
+        const lumen::Rect pill{absolute_.x+(absolute_.w-48)/2,absolute_.y+4,48,30};
+        if(active_)p.FillRoundedRect(pill,15,lumen::Color::Hex(0x2f6fe4,.30f));
+        else if(hover>.01f)p.FillRoundedRect(pill,15,lumen::Color::Hex(0xffffff,.08f*hover));
+        const uint32_t icon=!enabled?0x4a4a4a:active_?0xbcd2ff:hover>.5f?0xe8e8e8:0x9c9c9c;
+        p.DrawIcon(glyph_,pill,18,lumen::Color::Hex(icon));
+        const uint32_t label=!enabled?0x4a4a4a:active_?0xffffff:hover>.5f?0xdedede:0x8e8e8e;
+        p.DrawText(text_,{absolute_.x,absolute_.y+37,absolute_.w,18},active_?lumen::TextRole::CaptionStrong:lumen::TextRole::Caption,
+            lumen::Color::Hex(label),lumen::Align::Center);
+        if(FocusVisible())p.StrokeRoundedRect(pill.Inset(-2,-2),17,theme.accent,1.5f);
+    }
+private:
+    bool active_{};
 };
 }

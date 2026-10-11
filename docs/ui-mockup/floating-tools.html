@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LumenPDF · 悬浮工具界面重构效果</title>
+<style>
+:root{
+  --bg0:#000; --bg1:#0d0d0d; --bg2:#151515; --canvas:#1c1c1c; --line:rgba(255,255,255,.08);
+  --txt:#e9e9e9; --txt2:#9a9a9a; --txt3:#6c6c6c; --accent:#2f6fe4; --accent2:#5b8ff0;
+  --glass:rgba(30,30,32,.78); --glass-b:rgba(255,255,255,.10);
+  --shadow:0 10px 30px rgba(0,0,0,.45),0 2px 6px rgba(0,0,0,.35);
+  --page-w:560px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg0);color:var(--txt);font:13px/1.45 "Microsoft YaHei UI","PingFang SC","Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:16;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.app{display:grid;grid-template-rows:40px 48px 52px 1fr;height:100vh}
+
+/* ---------- 标题栏 / 标签栏 / 模式栏（保持原结构，去掉第二排工具栏） ---------- */
+.title{display:flex;align-items:center;gap:10px;padding:0 0 0 16px;background:var(--bg0);font-weight:600;font-size:13px}
+.title .logo{width:18px;height:18px;border-radius:4px;background:linear-gradient(135deg,#fff,#9ab);display:grid;place-items:center;color:#000;font-size:10px;font-weight:800}
+.title .sp{flex:1}
+.title .wc{width:46px;height:40px;display:grid;place-items:center;color:#ccc}
+.title .wc:hover{background:#222}
+.tabs{display:flex;align-items:flex-end;gap:4px;padding:0 16px;background:var(--bg1);border-bottom:1px solid var(--line)}
+.tab{display:flex;align-items:center;gap:14px;padding:0 14px 12px;color:var(--txt2);position:relative;font-size:13.5px}
+.tab.on{color:#fff;font-weight:600}
+.tab.on::after{content:"";position:absolute;left:14px;width:58px;bottom:0;height:2px;background:#fff;border-radius:2px}
+.tab .x{color:var(--txt3);font-size:15px}
+.tabs .sp{flex:1}
+.tabs .ta{color:var(--txt2);padding:0 8px 12px;font-size:13px}
+.modes{display:flex;align-items:center;gap:6px;padding:0 16px;background:var(--bg1);border-bottom:1px solid var(--line)}
+.mode{display:flex;align-items:center;gap:7px;padding:7px 12px;border-radius:8px;color:var(--txt2);font-size:13.5px;position:relative}
+.mode:hover{background:#1d1d1d;color:#ddd}
+.mode.on{color:#fff;font-weight:600}
+.mode.on::after{content:"";position:absolute;left:12px;right:12px;bottom:-9px;height:2px;background:#fff;border-radius:2px}
+.crumb{color:var(--txt3);margin:0 10px}
+.fname{font-weight:600;color:#fff}
+.modes .sp{flex:1}
+.ib{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:#bbb}
+.ib:hover{background:#222;color:#fff}
+.btn{display:flex;align-items:center;gap:7px;height:34px;padding:0 13px;border-radius:8px;color:#ddd}
+.btn.o{border:1px solid #333}
+.btn.w{background:#fff;color:#000;font-weight:600}
+.btn:hover{filter:brightness(1.15)}
+
+/* ---------- v2：标签并入标题栏（浏览器式）+ 模式改为分段控件 ---------- */
+.ttabs{display:none;align-self:flex-end;align-items:flex-end;height:34px;gap:0;margin-left:6px;min-width:0}
+.ctab{position:relative;display:flex;align-items:center;gap:10px;height:34px;padding:0 12px 0 14px;max-width:260px;color:#8d8d8d;font-weight:400;font-size:12.5px;border-radius:9px 9px 0 0;cursor:default;white-space:nowrap}
+.ctab .fi{width:14px;height:14px;border-radius:3px;background:#f0564a;display:grid;place-items:center;color:#fff;font-size:7px;font-weight:800;flex:none;opacity:.8}
+.ctab .nm{overflow:hidden;text-overflow:ellipsis}
+.ctab .x{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:#777;font-size:14px}
+.ctab .x:hover{background:#333;color:#fff}
+.ctab:not(.on):hover{background:#141414;color:#ccc}
+.ctab:not(.on)+.ctab:not(.on)::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:1px;background:#2a2a2a}
+.ctab.on{background:var(--bar);color:#fff;font-weight:600}
+.ctab.on .fi{opacity:1}
+.ctab.on::after,.ctab.on .cr{content:"";position:absolute;bottom:0;width:10px;height:10px;pointer-events:none}
+.ctab.on::after{right:-10px;background:radial-gradient(circle at 100% 0,transparent 10px,var(--bar) 10.5px)}
+.ctab.on .cr{left:-10px;background:radial-gradient(circle at 0 0,transparent 10px,var(--bar) 10.5px)}
+.tnew{width:28px;height:28px;margin:0 0 3px 6px;border-radius:7px;display:grid;place-items:center;color:#999;align-self:flex-end}
+.tnew:hover{background:#1c1c1c;color:#fff}
+.tsplit{display:none;align-items:center;gap:6px;height:28px;padding:0 10px;margin-right:6px;border-radius:7px;color:#aaa;font-size:12.5px;font-weight:400}
+.tsplit:hover{background:#1c1c1c;color:#fff}
+.segm{display:flex;gap:2px;padding:3px;background:#0c0c0c;border:1px solid #262626;border-radius:11px}
+body.v2{--bar:#161616}
+body.v2 .app{grid-template-rows:40px 56px 1fr}
+body.v2 .tabs{display:none}
+body.v2 .ttabs{display:flex}
+body.v2 .tsplit{display:flex}
+body.v2 #winTitle{display:none}
+body.v2 .modes{background:var(--bar);border-bottom:1px solid #232323;padding:0 14px}
+body.v2 .mode{padding:6px 14px;border-radius:8px;font-size:13px}
+body.v2 .mode.on{background:#2b2b2b;box-shadow:0 1px 0 rgba(255,255,255,.06) inset,0 1px 3px rgba(0,0,0,.5)}
+body.v2 .mode.on::after{display:none}
+body.v2 .mode:not(.on):hover{background:#181818}
+body.v2 .crumb{margin:0 6px 0 14px;color:#444}
+body.v2 .fname{font-weight:500;color:#bbb;font-size:12.5px}
+body:not(.v2) .segm{display:contents}
+
+/* ---------- v3（推荐）：模式移到左侧模式栏 ---------- */
+.rail{display:none;width:72px;flex:none;flex-direction:column;align-items:center;gap:6px;padding:12px 0 10px;background:#0e0e0e;border-right:1px solid #1f1f1f}
+.rm{display:flex;flex-direction:column;align-items:center;gap:5px;width:64px;padding:2px 0 6px;color:#8a8a8a;font-size:11.5px;letter-spacing:.5px}
+.rm .pill{width:46px;height:30px;border-radius:15px;display:grid;place-items:center;transition:background .15s,color .15s}
+.rm .pill svg{width:19px;height:19px}
+.rm:hover{color:#ddd}.rm:hover .pill{background:#1d1d1d}
+.rm.on{color:#fff;font-weight:600}
+.rm.on .pill{background:rgba(47,111,228,.24);color:#a9c6ff}
+.rail .sp{flex:1}
+.rail .rm.small .pill{height:34px;width:34px;border-radius:10px}
+.fmeta{display:none;color:#6f6f6f;font-size:12px;margin-left:12px}
+.fmeta i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#30a46c;margin:0 5px 1px 0;vertical-align:middle}
+body.v3 .app{grid-template-rows:40px 48px 1fr}
+body.v3 .rail{display:flex}
+body.v3 .segm,body.v3 .modes .crumb{display:none}
+body.v3 .modes{padding:0 14px 0 20px}
+body.v3 .fname{color:#f2f2f2;font-weight:600;font-size:13px}
+body.v3 .fmeta{display:inline}
+body.v3 .modes .btn,body.v3 .modes .ib{height:32px}
+body.v3 .modes .ib{width:32px}
+
+/* ---------- 主体 ---------- */
+.body{display:flex;min-height:0;background:var(--bg2);position:relative}
+.side{width:300px;flex:none;padding:12px;display:flex;flex-direction:column;gap:10px;border-right:1px solid var(--line);transition:margin .25s ease,opacity .2s}
+.side.hidden{margin-left:-300px;opacity:0}
+.seg{display:flex;background:#1e1e1e;border:1px solid #2a2a2a;border-radius:12px;padding:3px}
+.seg button{flex:1;padding:6px 0;border-radius:9px;color:var(--txt2)}
+.seg button.on{background:#fff;color:#000;font-weight:600}
+.thumbs{overflow:auto;flex:1;display:flex;flex-direction:column;align-items:center;gap:18px;padding:10px 0}
+.thumbs::-webkit-scrollbar{width:6px}.thumbs::-webkit-scrollbar-thumb{background:#333;border-radius:3px}
+.th{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--txt2);cursor:pointer}
+.th .pg{width:130px;aspect-ratio:210/297;background:#fff;border-radius:2px;overflow:hidden;outline:2px solid transparent;outline-offset:4px;transform-origin:top left}
+.th.on .pg{outline-color:#fff}
+.th.on span{background:#fff;color:#000;border-radius:10px;padding:0 10px}
+.th .mini{width:560px;height:792px;position:relative;transform:scale(.232);transform-origin:top left;pointer-events:none}
+
+.stage{flex:1;position:relative;min-width:0}
+.canvas{position:absolute;inset:0;overflow:auto;background:var(--canvas)}
+.canvas::-webkit-scrollbar{width:10px;height:10px}.canvas::-webkit-scrollbar-thumb{background:#3a3a3a;border-radius:5px;border:3px solid var(--canvas)}
+.canvas::-webkit-scrollbar-corner{background:transparent}
+.pages{display:flex;flex-wrap:wrap;justify-content:center;align-content:flex-start;gap:18px;padding:28px 90px 120px;min-width:100%;width:max-content}
+.pages.single{flex-direction:column;align-items:center;flex-wrap:nowrap}
+.pages.double{min-width:0;width:calc(var(--page-w)*2 + 18px + 180px);margin:0 auto}
+.pages.grid{--page-w:220px !important;--s:.392857 !important;width:auto}
+.page{width:var(--page-w);aspect-ratio:210/297;background:#fff;color:#111;position:relative;box-shadow:0 2px 10px rgba(0,0,0,.35);flex:none;overflow:hidden}
+.page .inner{position:absolute;left:0;top:0;width:560px;height:792px;transform-origin:top left;transform:scale(var(--s,.62))}
+.pages.double .page.cover{margin-left:calc(var(--page-w) + 18px);margin-right:0}
+.ov{position:absolute;inset:0;width:100%;height:100%}
+
+/* 光标随工具变化 */
+.canvas.t-hand{cursor:grab}.canvas.t-hand.drag{cursor:grabbing}
+.canvas.t-zoom{cursor:zoom-in}
+.canvas.t-draw .page{cursor:crosshair}
+.canvas.t-text .page{cursor:text}
+
+/* ---------- PDF 页面内容（演示） ---------- */
+.doc{padding:46px 44px;font-size:9.5px;line-height:1.75;color:#333}
+.doc .tag{display:inline-block;font-size:7px;background:#e8eefb;color:#2f5ec4;border-radius:6px;padding:0 5px;margin-right:4px}
+.doc h1{font-size:19px;color:#111;margin:10px 0 8px;letter-spacing:.5px}
+.doc h3{font-size:9.5px;color:#1a3a7a;margin:12px 0 4px}
+.doc p{margin:0 0 6px}
+.kpis{display:flex;gap:8px;margin:10px 0}
+.kpi{flex:1;background:#f1f5fc;border-radius:5px;padding:7px 9px}
+.kpi b{font-size:15px;color:#1a3a7a;display:block}
+.kpi small{font-size:7px;color:#888}
+.doc ul{padding-left:14px}
+.chart{display:flex;align-items:flex-end;gap:16px;height:130px;border-bottom:1px solid #ddd;padding:0 10px;margin-top:14px}
+.bar{flex:1;background:#8daef0;position:relative;border-radius:2px 2px 0 0}
+.bar.hi{background:#2f6fe4}
+.bar i{position:absolute;top:-14px;left:0;right:0;text-align:center;font-style:normal;font-size:8px;color:#444}
+.bar u{position:absolute;bottom:-15px;left:-6px;right:-6px;text-align:center;text-decoration:none;font-size:7.5px;color:#777}
+.foot{position:absolute;bottom:22px;left:44px;right:44px;display:flex;justify-content:space-between;font-size:6.5px;color:#aaa;border-top:1px solid #eee;padding-top:6px}
+table.t{width:100%;border-collapse:collapse;font-size:7.5px;margin:6px 0 12px}
+table.t th{background:#1b2f5e;color:#fff;text-align:left;padding:3px 6px}
+table.t td{padding:3px 6px;border-bottom:1px solid #eee}
+.cover-d{position:absolute;inset:0;background:radial-gradient(circle at 80% 18%,#3b6fd8 0 18%,transparent 19%),radial-gradient(circle at 15% 85%,#3463c7 0 22%,transparent 23%),linear-gradient(160deg,#16306e,#2457c5);color:#fff;padding:120px 48px}
+.cover-d small{font-size:8px;opacity:.7}
+.cover-d h1{font-size:30px;line-height:1.3;margin:12px 0}
+.cover-d p{font-size:9px;opacity:.75}
+.lines span{display:block;height:6px;background:#eceff4;border-radius:3px;margin:7px 0}
+
+/* ---------- 悬浮工具坞 ---------- */
+.glass{background:var(--glass);backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);border:1px solid var(--glass-b);box-shadow:var(--shadow)}
+.dock{position:absolute;z-index:20;display:flex;gap:4px;padding:6px;border-radius:14px;transition:left .28s cubic-bezier(.2,.8,.2,1),top .28s cubic-bezier(.2,.8,.2,1),transform .28s;}
+.dock.v{flex-direction:column}
+.dock.h{flex-direction:row}
+.dock.dragging{transition:none;opacity:.92}
+.grip{display:grid;place-items:center;color:#666;cursor:grab;border-radius:6px}
+.dock.v .grip{height:14px;width:36px}.dock.h .grip{width:14px;height:36px}
+.grip:hover{color:#bbb;background:rgba(255,255,255,.05)}
+.sep{background:rgba(255,255,255,.09);flex:none}
+.dock.v .sep{height:1px;margin:3px 6px}.dock.h .sep{width:1px;margin:6px 3px}
+.tb{position:relative;width:36px;height:36px;border-radius:9px;display:grid;place-items:center;color:#c8c8c8;transition:background .12s,color .12s}
+.tb:hover{background:rgba(255,255,255,.08);color:#fff}
+.tb.on{background:#fff;color:#000}
+.tb.on.ann{background:var(--accent);color:#fff}
+.tb .more{position:absolute;right:3px;bottom:3px;width:0;height:0;border-left:4px solid transparent;border-bottom:4px solid currentColor;opacity:.55}
+.tb .sw{position:absolute;left:9px;right:9px;bottom:5px;height:3px;border-radius:2px}
+.colorbtn{width:36px;height:36px;display:grid;place-items:center;border-radius:9px}
+.colorbtn:hover{background:rgba(255,255,255,.08)}
+.colorbtn i{width:18px;height:18px;border-radius:50%;border:2px solid rgba(255,255,255,.85);box-shadow:0 0 0 1px rgba(0,0,0,.4)}
+.anngroup{display:flex;gap:4px;overflow:hidden;transition:max-height .3s ease,max-width .3s ease,opacity .2s}
+.dock.v .anngroup{flex-direction:column;max-height:600px}
+.dock.h .anngroup{flex-direction:row;max-width:900px}
+.dock.v .anngroup.off{max-height:0;opacity:0}
+.dock.h .anngroup.off{max-width:0;opacity:0}
+
+/* 工具提示 */
+.tip{position:absolute;z-index:60;pointer-events:none;background:#f4f4f4;color:#111;padding:5px 9px;border-radius:7px;font-size:12px;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.4);opacity:0;transition:opacity .12s}
+.tip kbd{font:11px Consolas,monospace;background:#e1e1e1;border-radius:4px;padding:0 5px;margin-left:8px;color:#444}
+.tip.show{opacity:1}
+
+/* 子工具飞出面板 */
+.fly{position:absolute;z-index:40;display:none;gap:4px;padding:6px;border-radius:12px}
+.fly.show{display:flex}
+
+/* ---------- 底部悬浮视图条 ---------- */
+.viewbar{position:absolute;z-index:20;left:50%;bottom:18px;transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:5px;border-radius:13px;transition:opacity .3s,transform .3s}
+.viewbar.idle{opacity:.35}
+.viewbar:hover{opacity:1}
+.viewbar .tb{width:32px;height:32px}
+.viewbar .sep{width:1px;height:20px;margin:0 4px;background:rgba(255,255,255,.1)}
+.zoomv{min-width:54px;text-align:center;color:#ddd;font-variant-numeric:tabular-nums;padding:5px 4px;border-radius:7px;cursor:pointer}
+.zoomv:hover{background:rgba(255,255,255,.08)}
+.pgin{display:flex;align-items:center;gap:6px;color:var(--txt2);padding:0 6px}
+.pgin input{width:38px;height:26px;background:rgba(0,0,0,.35);border:1px solid #3a3a3a;border-radius:6px;color:#fff;text-align:center;font:inherit}
+
+/* ---------- 左上：侧栏开关 / 右上：搜索 ---------- */
+.fab{position:absolute;z-index:20;width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:#ccc}
+.fab:hover{color:#fff}
+.search{position:absolute;z-index:20;top:14px;right:16px;display:flex;align-items:center;gap:6px;height:38px;padding:0 6px 0 12px;border-radius:12px;width:44px;overflow:hidden;transition:width .25s ease}
+.search.open{width:320px}
+.search input{flex:1;min-width:0;background:none;border:0;color:#fff;font:inherit;outline:none}
+.search .ib{width:28px;height:28px}
+
+/* ---------- 悬浮属性卡 ---------- */
+.props{position:absolute;z-index:25;top:64px;right:16px;width:252px;border-radius:14px;padding:14px 14px 12px;transform:translateX(16px);opacity:0;pointer-events:none;transition:opacity .2s,transform .25s}
+.props.show{opacity:1;transform:none;pointer-events:auto}
+.props h4{font-size:13.5px;display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.props .hint{color:var(--txt2);font-size:12px;margin-bottom:12px}
+.props label{display:block;color:var(--txt2);font-size:12px;margin:10px 0 6px}
+.dots{display:flex;gap:9px}
+.dots i{width:22px;height:22px;border-radius:50%;cursor:pointer;outline:2px solid transparent;outline-offset:2px}
+.dots i.on{outline-color:#fff}
+.range{width:100%;accent-color:#fff}
+.props .row{display:flex;gap:8px;margin-top:12px}
+.props .row button{flex:1;height:32px;border-radius:8px;border:1px solid #3a3a3a;color:#ddd;display:flex;align-items:center;justify-content:center;gap:6px}
+.props .row button:hover{background:rgba(255,255,255,.06)}
+.props .kb{margin-top:12px;color:var(--txt3);font-size:11.5px;line-height:1.7}
+
+/* ---------- 提示 toast ---------- */
+.toast{position:absolute;z-index:30;left:50%;bottom:70px;transform:translate(-50%,8px);padding:7px 14px;border-radius:10px;color:#ddd;font-size:12.5px;opacity:0;transition:.2s;pointer-events:none;white-space:nowrap}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.toast b{color:#fff}
+
+/* ---------- 吸附提示 ---------- */
+.snapzone{position:absolute;z-index:15;border:2px dashed rgba(91,143,240,.0);border-radius:16px;pointer-events:none;transition:.15s}
+.snapzone.hot{border-color:rgba(91,143,240,.7);background:rgba(47,111,228,.08)}
+
+/* ---------- 演示控制（非产品界面） ---------- */
+.demo{position:fixed;z-index:100;right:14px;bottom:14px;width:262px;border-radius:14px;padding:12px;font-size:12px;background:rgba(18,24,40,.92);border:1px solid rgba(91,143,240,.45);box-shadow:var(--shadow)}
+.demo h5{font-size:12px;color:#8fb3ff;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
+.demo .opt{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.demo .opt button{padding:4px 9px;border-radius:7px;border:1px solid #33415f;color:#c9d6f2}
+.demo .opt button.on{background:#2f6fe4;border-color:#2f6fe4;color:#fff}
+.demo p{color:#8090b0;line-height:1.6}
+.demo.min .body2{display:none}
+.annlayer rect.sel,.annlayer ellipse.sel,.annlayer path.sel,.annlayer line.sel{stroke-dasharray:4 3}
+</style>
+</head>
+<body class="v2 v3">
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <!-- 以下图标路径直接取自 app/ui.h 的 RegisterIcons()，viewBox 256 -->
+    <symbol id="i-cursor" viewBox="0 0 256 256"><path d="M48 28 L198 136 L126 148 L92 216 Z M126 148 L166 212"/></symbol>
+    <symbol id="i-hand" viewBox="0 0 256 256"><path d="M84 140 V64 C84 48 108 48 108 64 V124 M108 124 V48 C108 32 132 32 132 48 V124 M132 124 V56 C132 40 156 40 156 56 V128 M156 128 V80 C156 64 180 64 180 80 V160 C180 204 152 228 118 228 C88 228 72 214 58 192 L30 150 C22 136 40 124 54 136 L84 164"/></symbol>
+    <symbol id="i-text" viewBox="0 0 256 256"><path d="M48 60 V40 H208 V60 M128 40 V216 M92 216 H164"/></symbol>
+    <symbol id="i-marker" viewBox="0 0 256 256"><path d="M64 160 L152 40 L216 88 L128 208 Z M84 132 L152 180 M64 160 L44 204 L88 212 M36 232 H216"/></symbol>
+    <symbol id="i-rect" viewBox="0 0 256 256"><path d="M48 56 H208 V200 H48 Z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 256 256"><path d="M48 208 L204 52 M112 52 H204 V144"/></symbol>
+    <symbol id="i-ink" viewBox="0 0 256 256"><path d="M36 188 C60 76 96 60 104 96 C112 132 52 204 112 188 C140 180 140 124 156 140 C168 152 144 188 172 184 L220 168"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 256 256"><path d="M76 40 V120 C76 188 180 188 180 120 V40 M56 220 H200"/></symbol>
+    <symbol id="i-strike" viewBox="0 0 256 256"><path d="M180 64 C164 36 92 32 84 76 C76 120 176 116 180 168 C184 216 100 224 72 188 M40 128 H216"/></symbol>
+    <symbol id="i-ellipse" viewBox="0 0 256 256"><path d="M128 52 C200 52 228 92 228 128 C228 164 200 204 128 204 C56 204 28 164 28 128 C28 92 56 52 128 52 Z"/></symbol>
+    <symbol id="i-line" viewBox="0 0 256 256"><path d="M48 208 L208 48"/></symbol>
+    <symbol id="i-stamp" viewBox="0 0 256 256"><path d="M100 128 V96 C100 76 88 72 88 52 C88 32 104 24 128 24 C152 24 168 32 168 52 C168 72 156 76 156 96 V128 M40 128 H216 V176 H40 Z M56 212 H200"/></symbol>
+    <symbol id="i-sign" viewBox="0 0 256 256"><path d="M28 168 C52 88 84 56 92 88 C100 120 60 176 92 164 C124 152 132 104 148 120 C160 132 152 164 176 152 L228 128 M28 212 H228"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 256 256"><path d="M40 48 V208 M216 48 V208 M56 128 H200 M88 96 L56 128 L88 160 M168 96 L200 128 L168 160"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 256 256"><path d="M64 32 V80 C64 112 128 100 128 140 M192 32 V80 C192 112 128 100 128 140 V216 M88 180 L128 220 L168 180"/></symbol>
+    <!-- 补充图标 -->
+    <symbol id="i-note" viewBox="0 0 256 256"><path d="M40 64 C40 48 52 40 68 40 H188 C204 40 216 48 216 64 V152 C216 168 204 176 188 176 H112 L64 216 V176 C48 176 40 168 40 152 Z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 256 256"><path d="M40 48 H216 V208 H40 Z M40 168 L100 112 L156 164 L184 140 L216 168"/><circle cx="168" cy="92" r="14"/></symbol>
+    <symbol id="i-zoom" viewBox="0 0 256 256"><path d="M112 40 C152 40 184 72 184 112 C184 152 152 184 112 184 C72 184 40 152 40 112 C40 72 72 40 112 40 Z M164 164 L216 216 M84 112 H140 M112 84 V140"/></symbol>
+    <symbol id="i-search" viewBox="0 0 256 256"><path d="M112 40 C152 40 184 72 184 112 C184 152 152 184 112 184 C72 184 40 152 40 112 C40 72 72 40 112 40 Z M164 164 L216 216"/></symbol>
+    <symbol id="i-read" viewBox="0 0 256 256"><path d="M56 32 H160 L208 80 V224 H56 Z M160 32 V80 H208"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 256 256"><path d="M48 208 L64 156 L176 44 L212 80 L100 192 Z M152 68 L188 104"/></symbol>
+    <symbol id="i-pages" viewBox="0 0 256 256"><path d="M40 40 H116 V116 H40 Z M140 40 H216 V116 H140 Z M40 140 H116 V216 H40 Z M140 140 H216 V216 H140 Z"/></symbol>
+    <symbol id="i-home" viewBox="0 0 256 256"><path d="M40 116 L128 44 L216 116 M64 100 V212 H192 V100 M108 212 V156 H148 V212"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 256 256"><path d="M88 60 L44 104 L88 148 M44 104 H156 C192 104 216 128 216 164 C216 196 192 216 160 216 H112"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 256 256"><path d="M168 60 L212 104 L168 148 M212 104 H100 C64 104 40 128 40 164 C40 196 64 216 96 216 H144"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 256 256"><path d="M32 64 H100 L120 88 H216 V200 H32 Z M32 116 H216"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 256 256"><path d="M128 48 V208 M48 128 H208"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 256 256"><path d="M48 128 H208"/></symbol>
+    <symbol id="i-save" viewBox="0 0 256 256"><path d="M44 44 H180 L212 76 V212 H44 Z M84 44 V100 H164 V44 M80 212 V148 H176 V212"/></symbol>
+    <symbol id="i-more" viewBox="0 0 256 256"><path d="M60 128 H64 M126 128 H130 M192 128 H196" stroke-width="22"/></symbol>
+    <symbol id="i-single" viewBox="0 0 256 256"><path d="M76 32 H180 V224 H76 Z M100 72 H156 M100 104 H156 M100 136 H140"/></symbol>
+    <symbol id="i-double" viewBox="0 0 256 256"><path d="M28 48 H120 V208 H28 Z M136 48 H228 V208 H136 Z"/></symbol>
+    <symbol id="i-fitw" viewBox="0 0 256 256"><path d="M48 40 H208 V216 H48 Z M72 128 H184 M96 104 L72 128 L96 152 M160 104 L184 128 L160 152"/></symbol>
+    <symbol id="i-fitp" viewBox="0 0 256 256"><path d="M72 32 H184 V224 H72 Z M128 64 V192 M104 88 L128 64 L152 88 M104 168 L128 192 L152 168"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 256 256"><path d="M36 48 H220 V208 H36 Z M100 48 V208 M56 84 H80 M56 112 H80"/></symbol>
+    <symbol id="i-close" viewBox="0 0 256 256"><path d="M64 64 L192 192 M192 64 L64 192"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 256 256"><path d="M80 96 H84 M128 96 H132 M176 96 H180 M80 160 H84 M128 160 H132 M176 160 H180" stroke-width="26"/></symbol>
+    <symbol id="i-gripv" viewBox="0 0 256 256"><path d="M96 80 V84 M96 128 V132 M96 176 V180 M160 80 V84 M160 128 V132 M160 176 V180" stroke-width="26"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 256 256"><path d="M48 72 H208 M96 72 V44 H160 V72 M68 72 L80 220 H176 L188 72 M112 108 V184 M144 108 V184"/></symbol>
+    <symbol id="i-check" viewBox="0 0 256 256"><path d="M48 132 L104 188 L212 76"/></symbol>
+    <symbol id="i-up" viewBox="0 0 256 256"><path d="M64 160 L128 96 L192 160"/></symbol>
+    <symbol id="i-down" viewBox="0 0 256 256"><path d="M64 96 L128 160 L192 96"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 256 256"><circle cx="128" cy="128" r="40"/><path d="M128 28 V52 M128 204 V228 M28 128 H52 M204 128 H228 M57 57 L74 74 M182 182 L199 199 M57 199 L74 182 M182 74 L199 57"/></symbol>
+  </defs>
+</svg>
+
+<div class="app">
+  <!-- 标题栏 -->
+  <div class="title">
+    <div class="logo">L</div>
+    <span id="winTitle">2026 秋季新品发布会方案.pdf — LumenPDF</span>
+    <div class="ttabs">
+      <div class="ctab"><span class="fi">PDF</span><span class="nm">2026 Q3 经营分析报告.pdf</span><span class="x">×</span></div>
+      <div class="ctab on"><span class="cr"></span><span class="fi">PDF</span><span class="nm">2026 秋季新品发布会方案.pdf</span><span class="x">×</span></div>
+      <button class="tnew" title="新标签 Ctrl+T"><svg class="i" style="width:14px"><use href="#i-plus"/></svg></button>
+    </div>
+    <span class="sp" style="align-self:stretch;-webkit-app-region:drag"></span>
+    <button class="tsplit"><svg class="i" style="width:15px"><use href="#i-double"/></svg>分屏</button>
+    <button class="wc"><svg class="i" style="width:12px"><use href="#i-minus"/></svg></button>
+    <button class="wc"><svg class="i" style="width:12px" viewBox="0 0 256 256"><path d="M48 48 H208 V208 H48 Z"/></svg></button>
+    <button class="wc"><svg class="i" style="width:12px"><use href="#i-close"/></svg></button>
+  </div>
+  <!-- 文档标签 -->
+  <div class="tabs">
+    <div class="tab">2026 Q3 经营分析报告.pdf <span class="x">×</span></div>
+    <div class="tab on">2026 秋季新品发布会方案.pdf <span class="x">×</span></div>
+    <span class="sp"></span>
+    <button class="ta">＋</button><button class="ta">分屏</button>
+  </div>
+  <!-- 模式栏 -->
+  <div class="modes">
+    <div class="segm">
+    <button class="mode on" data-mode="read"><svg class="i"><use href="#i-read"/></svg>阅读</button>
+    <button class="mode" data-mode="annot"><svg class="i"><use href="#i-pen"/></svg>批注</button>
+    <button class="mode" data-mode="pages"><svg class="i"><use href="#i-pages"/></svg>页面</button>
+    <button class="mode" data-mode="merge"><svg class="i"><use href="#i-merge"/></svg>合并</button>
+    </div>
+    <span class="crumb">/</span><span class="fname">2026 秋季新品发布会方案.pdf</span><span class="fmeta"><i></i>已保存 · 5 页 · 2.4 MB</span>
+    <span class="sp"></span>
+    <button class="ib" title="主页"><svg class="i"><use href="#i-home"/></svg></button>
+    <button class="ib" title="撤销 Ctrl+Z"><svg class="i"><use href="#i-undo"/></svg></button>
+    <button class="ib" title="重做 Ctrl+Y"><svg class="i"><use href="#i-redo"/></svg></button>
+    <button class="btn o"><svg class="i"><use href="#i-folder"/></svg>打开</button>
+    <button class="btn"><svg class="i"><use href="#i-plus"/></svg>新建</button>
+    <button class="ib"><svg class="i"><use href="#i-more"/></svg></button>
+    <button class="btn w"><svg class="i"><use href="#i-save"/></svg>另存为</button>
+  </div>
+
+  <!-- 主体 -->
+  <div class="body">
+    <nav class="rail">
+      <button class="rm on" data-mode="read"><span class="pill"><svg class="i"><use href="#i-read"/></svg></span>阅读</button>
+      <button class="rm" data-mode="annot"><span class="pill"><svg class="i"><use href="#i-pen"/></svg></span>批注</button>
+      <button class="rm" data-mode="pages"><span class="pill"><svg class="i"><use href="#i-pages"/></svg></span>页面</button>
+      <button class="rm" data-mode="merge"><span class="pill"><svg class="i"><use href="#i-merge"/></svg></span>合并</button>
+      <span class="sp"></span>
+      <button class="rm small" title="设置"><span class="pill"><svg class="i"><use href="#i-sun"/></svg></span></button>
+    </nav>
+    <aside class="side" id="side">
+      <div class="seg"><button class="on">缩略图</button><button>目录</button><button>批注</button><button>搜索</button></div>
+      <div class="thumbs" id="thumbs"></div>
+    </aside>
+
+    <section class="stage" id="stage">
+      <div class="canvas t-select" id="canvas"><div class="pages double" id="pages"></div></div>
+
+      <!-- 侧栏开关（悬浮） -->
+      <button class="fab glass" id="sideBtn" style="left:16px;top:14px" data-tip="显示/隐藏侧栏" data-key="F4"><svg class="i"><use href="#i-sidebar"/></svg></button>
+
+      <!-- 搜索（悬浮，可展开） -->
+      <div class="search glass" id="search">
+        <svg class="i" style="color:#bbb;cursor:pointer" id="searchIcon"><use href="#i-search"/></svg>
+        <input id="searchIn" placeholder="搜索文档 · Ctrl+F">
+        <button class="ib" title="上一个"><svg class="i" style="width:15px"><use href="#i-up"/></svg></button>
+        <button class="ib" title="下一个"><svg class="i" style="width:15px"><use href="#i-down"/></svg></button>
+        <button class="ib" id="searchClose"><svg class="i" style="width:14px"><use href="#i-close"/></svg></button>
+      </div>
+
+      <!-- 悬浮工具坞 -->
+      <div class="dock glass v" id="dock">
+        <div class="grip" id="grip" data-tip="拖动可吸附到左 / 右 / 顶部 / 底部"><svg class="i" style="width:16px" id="gripIco"><use href="#i-grip"/></svg></div>
+        <button class="tb on" data-tool="select" data-tip="选择" data-key="V"><svg class="i"><use href="#i-cursor"/></svg></button>
+        <button class="tb" data-tool="hand" data-tip="抓手 · 按住空格临时切换" data-key="H"><svg class="i"><use href="#i-hand"/></svg></button>
+        <button class="tb" data-tool="zoom" data-tip="框选放大 · Alt 点击缩小" data-key="Z"><svg class="i"><use href="#i-zoom"/></svg></button>
+        <div class="anngroup off" id="anngroup">
+          <div class="sep"></div>
+          <button class="tb ann" data-tool="text" data-tip="文字框" data-key="T"><svg class="i"><use href="#i-text"/></svg></button>
+          <button class="tb ann" data-tool="note" data-tip="便签" data-key="N"><svg class="i"><use href="#i-note"/></svg></button>
+          <button class="tb ann" data-tool="highlight" data-group="markup" data-tip="高亮（长按切换下划线 / 删除线）" data-key="U"><svg class="i"><use href="#i-marker"/></svg><span class="more"></span><span class="sw" style="background:#ffdb40"></span></button>
+          <button class="tb ann" data-tool="rect" data-group="shape" data-tip="形状（长按切换椭圆 / 直线 / 箭头）" data-key="R"><svg class="i"><use href="#i-rect"/></svg><span class="more"></span></button>
+          <button class="tb ann" data-tool="ink" data-tip="手绘" data-key="P"><svg class="i"><use href="#i-ink"/></svg></button>
+          <button class="tb ann" data-tool="image" data-tip="图片" data-key="I"><svg class="i"><use href="#i-image"/></svg></button>
+          <button class="tb ann" data-tool="stamp" data-tip="印章" data-key="S"><svg class="i"><use href="#i-stamp"/></svg></button>
+          <button class="tb ann" data-tool="sign" data-tip="签名" data-key="G"><svg class="i"><use href="#i-sign"/></svg></button>
+          <div class="sep"></div>
+          <button class="colorbtn" id="colorBtn" data-tip="当前颜色"><i id="colorDot" style="background:#ffdb40"></i></button>
+        </div>
+      </div>
+
+      <!-- 子工具飞出 -->
+      <div class="fly glass" id="fly"></div>
+
+      <!-- 吸附区域提示 -->
+      <div class="snapzone" id="snapL"></div><div class="snapzone" id="snapR"></div><div class="snapzone" id="snapT"></div><div class="snapzone" id="snapB"></div>
+
+      <!-- 底部悬浮视图条 -->
+      <div class="viewbar glass" id="viewbar">
+        <button class="tb" data-view="single" data-tip="单页连续"><svg class="i"><use href="#i-single"/></svg></button>
+        <button class="tb on" data-view="double" data-tip="双页（封面单独）" data-key="Ctrl+Shift+D"><svg class="i"><use href="#i-double"/></svg></button>
+        <button class="tb" data-view="grid" data-tip="页面网格"><svg class="i"><use href="#i-pages"/></svg></button>
+        <div class="sep"></div>
+        <button class="tb" id="fitP" data-tip="适合页面" data-key="Ctrl+0"><svg class="i"><use href="#i-fitp"/></svg></button>
+        <button class="tb" id="fitW" data-tip="适合宽度" data-key="Ctrl+2"><svg class="i"><use href="#i-fitw"/></svg></button>
+        <div class="sep"></div>
+        <button class="tb" id="zOut" data-tip="缩小" data-key="Ctrl+−"><svg class="i"><use href="#i-minus"/></svg></button>
+        <span class="zoomv" id="zoomv" data-tip="点击重置为 100%">100%</span>
+        <button class="tb" id="zIn" data-tip="放大" data-key="Ctrl+＋"><svg class="i"><use href="#i-plus"/></svg></button>
+        <div class="sep"></div>
+        <div class="pgin"><input id="pgIn" value="2"><span id="pgTot">/ 5</span></div>
+        <div class="sep"></div>
+        <button class="tb" data-tip="页面配色：普通 / 护眼 / 夜间"><svg class="i"><use href="#i-sun"/></svg></button>
+      </div>
+
+      <!-- 悬浮属性卡 -->
+      <div class="props glass" id="props">
+        <h4><span id="propTitle">高亮属性</span><button class="ib" id="propClose" style="width:26px;height:26px"><svg class="i" style="width:13px"><use href="#i-close"/></svg></button></h4>
+        <div class="hint" id="propHint">沿文字拖动，逐行贴合文本。Ctrl 拖动可标记扫描件或图片区域。</div>
+        <label>颜色</label>
+        <div class="dots" id="dots"></div>
+        <label>不透明度 · <span id="opv">100</span>%</label>
+        <input type="range" class="range" id="op" min="10" max="100" value="100">
+        <label id="swLbl">线宽 · <span id="swv">2</span> pt</label>
+        <input type="range" class="range" id="sw" min="1" max="8" value="2">
+        <div class="row" id="selRow" style="display:none">
+          <button id="delAnn"><svg class="i" style="width:14px"><use href="#i-trash"/></svg>删除</button>
+          <button><svg class="i" style="width:14px"><use href="#i-check"/></svg>应用</button>
+        </div>
+        <div class="kb">拖动移动 · 控制点调整<br>Delete 删除 · Ctrl+Z 撤销 · Esc 返回选择</div>
+      </div>
+
+      <div class="toast glass" id="toast"></div>
+      <div class="tip" id="tip"></div>
+    </section>
+  </div>
+</div>
+
+<!-- 演示控制面板（仅用于评审方案，不属于产品界面） -->
+<div class="demo" id="demo">
+  <h5>方案评审面板（演示用） <button id="demoMin" style="color:#8fb3ff">－</button></h5>
+  <div class="body2">
+    <div style="color:#aab8d8;margin-bottom:5px">工具坞位置</div>
+    <div class="opt" id="optDock">
+      <button data-pos="left" class="on">左侧竖排</button><button data-pos="top">顶部居中</button><button data-pos="bottom">底部居中</button><button data-pos="right">右侧竖排</button>
+    </div>
+    <div style="color:#aab8d8;margin-bottom:5px">顶部标签 / 模式样式</div>
+    <div class="opt" id="optTop">
+      <button data-top="v2 v3" class="on">v3 推荐：左侧模式栏</button><button data-top="v2">v2 分段控件</button><button data-top="">原样</button>
+    </div>
+    <div style="color:#aab8d8;margin-bottom:5px">底部视图条</div>
+    <div class="opt" id="optVb">
+      <button data-vb="on">常显</button><button data-vb="idle" class="on">闲置淡出</button><button data-vb="off">隐藏</button>
+    </div>
+    <p>试试：V / H / Z 切换工具，按住<b style="color:#cfe0ff">空格</b>临时抓手；切到“批注”模式查看标注工具；拖动工具坞顶部握把可吸附到四边。</p>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const stage=$('#stage'), canvas=$('#canvas'), pagesEl=$('#pages'), dock=$('#dock');
+
+/* ---------------- 演示文档内容 ---------------- */
+const PAGES=[
+`<div class="cover-d"><small>SEASON · Light Beyond</small><h1>2026 秋季<br>新品发布会方案</h1><p>发布时间：2026 年 10 月 24 日（周六）<br>地点：上海 · 西岸艺术中心 B 馆<br>编制：市场部 · 品牌活动组　版本 V3.2</p></div>`,
+`<div class="doc"><span class="tag">01</span><span class="tag">活动概述</span><h1>活动目标与核心信息</h1>
+<p>本次发布会以“光与界”为主题，集中发布 LUMI 系列三款新品：LUMI Pad 3、LUMI Book Air 与 LUMI Sense 智能台灯。活动希望在一个下午之内，把“更轻、更安静、更懂光”这一产品主张讲清楚，并为双十一预售建立声量。</p>
+<div class="kpis"><div class="kpi"><b>600</b><small>线下嘉宾（媒体 180 · 渠道 220 · 用户 200）</small></div><div class="kpi"><b>120 万</b><small>直播观看人次目标</small></div><div class="kpi"><b>3.2 万</b><small>发布后 72 小时预约量</small></div></div>
+<h3>三条核心信息</h3><ul><li><b>更轻</b>：LUMI Book Air 整机 980 g，是同尺寸产品中最轻的一款。</li><li><b>更安静</b>：全系无风扇设计，满载噪声低于 22 dB。</li><li><b>更懂光</b>：LUMI Sense 根据环境光与时间自动调节色温。</li></ul>
+<h3>目标人群</h3><p>以 22–35 岁的学生、设计师与内容创作者为主；次要人群为注重护眼的家庭用户。</p>
+<h3>过往活动对比</h3>
+<div class="chart"><div class="bar" style="height:30%"><i>38 万</i><u>2022 春</u></div><div class="bar" style="height:42%"><i>52 万</i><u>2023 春</u></div><div class="bar" style="height:58%"><i>71 万</i><u>2024 秋</u></div><div class="bar" style="height:78%"><i>96 万</i><u>2025 秋</u></div><div class="bar hi" style="height:98%"><i>120 万</i><u>2026 秋（目标）</u></div></div>
+</div><div class="foot"><span>2026 秋季新品发布会方案</span><span>2 / 5</span></div>`,
+`<div class="doc"><span class="tag">02</span><span class="tag">流程</span><h1>现场流程</h1><p>主舞台环节控制在 115 分钟以内，每个产品环节都安排一次可拍摄的“高光时刻”。</p>
+<table class="t"><tr><th>时间</th><th>环节</th><th>位置</th></tr>
+${[['13:30','签到 · 新品体验区开放','体验区 A/B'],['14:30','开场影片《光的形状》','主舞台'],['14:40','CEO 主题演讲','主舞台'],['15:10','LUMI Book Air 发布与现场称重','主舞台'],['15:35','LUMI Pad 3 · 创作者现场绘制','主舞台'],['16:00','LUMI Sense 暗场演示','主舞台'],['16:25','价格与预售政策','主舞台'],['16:40','媒体群访','贵宾室'],['17:00','体验区开放 · 合影','体验区 A/B']].map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</table>
+<h3>关键风险与预案</h3><table class="t"><tr><th>风险</th><th>概率</th><th>预案</th></tr>
+<tr><td>直播推流中断</td><td>低</td><td>双线路推流 + 4G 聚合备份，30 秒内切换</td></tr><tr><td>演示设备故障</td><td>中</td><td>每台演示机准备两台热备</td></tr><tr><td>嘉宾迟到</td><td>中</td><td>签到截止 14:20，主持人准备 5 分钟串场</td></tr></table>
+</div><div class="foot"><span>2026 秋季新品发布会方案</span><span>3 / 5</span></div>`,
+`<div class="doc"><span class="tag">03</span><span class="tag">预算</span><h1>预算与分工</h1><div class="lines">${'<span></span>'.repeat(6)}</div><h3>预算构成</h3><div class="lines">${Array.from({length:10},(_,i)=>`<span style="width:${60+((i*37)%40)}%"></span>`).join('')}</div><h3>分工</h3><div class="lines">${Array.from({length:12},(_,i)=>`<span style="width:${50+((i*53)%50)}%"></span>`).join('')}</div></div><div class="foot"><span>2026 秋季新品发布会方案</span><span>4 / 5</span></div>`,
+`<div class="doc"><span class="tag">04</span><span class="tag">附录</span><h1>传播排期</h1><div class="lines">${Array.from({length:22},(_,i)=>`<span style="width:${45+((i*29)%55)}%"></span>`).join('')}</div></div><div class="foot"><span>2026 秋季新品发布会方案</span><span>5 / 5</span></div>`
+];
+// 预置批注（页坐标 560×792）
+const anns=[{page:1,type:'highlight',x:44,y:126,w:470,h:15,color:'#ffdb40',op:.45}];
+
+function renderPages(){
+  pagesEl.innerHTML=PAGES.map((h,i)=>`<div class="page${i===0?' cover':''}" data-p="${i}"><div class="inner">${h}</div><svg class="ov annlayer" viewBox="0 0 560 792" preserveAspectRatio="none"></svg></div>`).join('');
+  $('#thumbs').innerHTML=PAGES.map((h,i)=>`<div class="th${i===1?' on':''}" data-p="${i}"><div class="pg"><div class="mini">${h}</div></div><span>${i+1}</span></div>`).join('');
+  $$('.th').forEach(t=>t.onclick=()=>goPage(+t.dataset.p));
+  drawAnns();
+}
+function drawAnns(){
+  $$('.page').forEach(pg=>{
+    const svg=pg.querySelector('svg'), p=+pg.dataset.p;
+    svg.innerHTML=anns.map((a,i)=>a.page!==p?'':annSVG(a,i)).join('');
+  });
+}
+function annSVG(a,i){
+  const sel=i===selected?' sel':'', sw=a.sw||2;
+  const c=`data-i="${i}" class="a${sel}"`;
+  switch(a.type){
+    case 'highlight':return `<rect ${c} x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" fill="${a.color}" fill-opacity="${a.op}" stroke="${sel?'#2f6fe4':'none'}" stroke-width="1"/>`;
+    case 'underline':return `<line ${c} x1="${a.x}" y1="${a.y+a.h}" x2="${a.x+a.w}" y2="${a.y+a.h}" stroke="${a.color}" stroke-width="2" opacity="${a.op}"/>`;
+    case 'strike':return `<line ${c} x1="${a.x}" y1="${a.y+a.h/2}" x2="${a.x+a.w}" y2="${a.y+a.h/2}" stroke="${a.color}" stroke-width="2" opacity="${a.op}"/>`;
+    case 'rect':return `<rect ${c} x="${a.x}" y="${a.y}" width="${a.w}" height="${a.h}" fill="none" stroke="${a.color}" stroke-width="${sw}" opacity="${a.op}"/>`;
+    case 'ellipse':return `<ellipse ${c} cx="${a.x+a.w/2}" cy="${a.y+a.h/2}" rx="${a.w/2}" ry="${a.h/2}" fill="none" stroke="${a.color}" stroke-width="${sw}" opacity="${a.op}"/>`;
+    case 'line':case 'arrow':{
+      const [x1,y1,x2,y2]=[a.x1,a.y1,a.x2,a.y2];let head='';
+      if(a.type==='arrow'){const ang=Math.atan2(y2-y1,x2-x1),L=10;head=` M${x2-L*Math.cos(ang-.45)} ${y2-L*Math.sin(ang-.45)} L${x2} ${y2} L${x2-L*Math.cos(ang+.45)} ${y2-L*Math.sin(ang+.45)}`;}
+      return `<path ${c} d="M${x1} ${y1} L${x2} ${y2}${head}" fill="none" stroke="${a.color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" opacity="${a.op}"/>`;}
+    case 'ink':return `<path ${c} d="${a.d}" fill="none" stroke="${a.color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" opacity="${a.op}"/>`;
+    case 'note':return `<g ${c}><rect x="${a.x}" y="${a.y}" width="18" height="16" rx="3" fill="${a.color}" stroke="#333" stroke-width="1.5"/><path d="M${a.x+4} ${a.y+6} h10 M${a.x+4} ${a.y+10} h7" stroke="#333" stroke-width="1.5"/></g>`;
+    case 'text':return `<text ${c} x="${a.x}" y="${a.y}" font-size="11" fill="${a.color==='#ffdb40'?'#c0392b':a.color}" font-family="Microsoft YaHei UI,PingFang SC,sans-serif">${a.t}</text>`;
+    case 'stamp':return `<g ${c} transform="rotate(-8 ${a.x+50} ${a.y+16})"><rect x="${a.x}" y="${a.y}" width="100" height="32" rx="4" fill="none" stroke="#d63b3b" stroke-width="2.5"/><text x="${a.x+50}" y="${a.y+22}" text-anchor="middle" font-size="15" font-weight="700" fill="#d63b3b" font-family="Microsoft YaHei UI,sans-serif">已审核</text></g>`;
+    case 'sign':return `<path ${c} d="M${a.x} ${a.y+20} c10 -26 22 -30 24 -18 c2 12 -14 28 -2 24 c12 -4 14 -18 20 -12 c5 5 1 12 10 8 l22 -8" fill="none" stroke="#1d3fa8" stroke-width="2" stroke-linecap="round"/>`;
+  }
+  return '';
+}
+
+/* ---------------- 工具 & 模式 ---------------- */
+let tool='select', prevTool=null, mode='read', selected=-1, color='#ffdb40';
+const COLORS=['#e5484d','#f5a524','#ffdb40','#30a46c','#2f6fe4','#8e4ec6'];
+const TOOLNAME={select:'选择',hand:'抓手',zoom:'框选放大',text:'文字框',note:'便签',highlight:'高亮',underline:'下划线',strike:'删除线',rect:'矩形',ellipse:'椭圆',line:'直线',arrow:'箭头',ink:'手绘',image:'图片',stamp:'印章',sign:'签名'};
+const HINT={select:'点击选中批注 · 拖动框选文字',hand:'拖动平移页面 · 松开空格返回上一个工具',zoom:'拖出矩形放大该区域 · Alt+点击缩小',
+ highlight:'沿文字拖动，逐行贴合文本。Ctrl 拖动可标记扫描件或图片区域。',underline:'沿文字拖动添加下划线。',strike:'沿文字拖动添加删除线。',
+ rect:'拖动绘制矩形，Shift 约束为正方形。',ellipse:'拖动绘制椭圆，Shift 约束为圆形。',line:'拖动绘制直线，Shift 约束 45°。',arrow:'拖动绘制箭头，Shift 约束 45°。',
+ ink:'按住拖动自由绘制，松开即完成一笔。',text:'点击页面放置文字框。',note:'点击页面放置便签。',image:'点击页面放置图片。',stamp:'点击页面放置印章。',sign:'点击页面放置签名。'};
+const GROUPS={markup:['highlight','underline','strike'],shape:['rect','ellipse','line','arrow']};
+const GICON={highlight:'marker',underline:'underline',strike:'strike',rect:'rect',ellipse:'ellipse',line:'line',arrow:'arrow'};
+const DRAW=['highlight','underline','strike','rect','ellipse','line','arrow','ink'];
+const PLACE=['text','note','image','stamp','sign'];
+
+function setTool(t,{silent}={}){
+  if(t!=='hand'&&t!=='zoom'&&t!=='select'&&mode!=='annot') setMode('annot');
+  tool=t;
+  $$('#dock .tb').forEach(b=>{
+    const g=b.dataset.group, on=b.dataset.tool===t||(g&&GROUPS[g].includes(t));
+    b.classList.toggle('on',on);
+    if(g&&GROUPS[g].includes(t)){b.dataset.tool=t;b.querySelector('use').setAttribute('href','#i-'+GICON[t]);}
+  });
+  canvas.className='canvas '+(t==='hand'?'t-hand':t==='zoom'?'t-zoom':DRAW.includes(t)?'t-draw':t==='text'?'t-text':'t-select');
+  updateProps();
+  if(!silent) toast(`<b>${TOOLNAME[t]}</b>　${HINT[t]||''}`);
+}
+function setMode(m){
+  mode=m;
+  $$('[data-mode]').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
+  $('#anngroup').classList.toggle('off',m!=='annot');
+  if(m!=='annot'&&!['select','hand','zoom'].includes(tool)) setTool('select',{silent:true});
+  updateProps(); requestAnimationFrame(placeDock); setTimeout(placeDock,330);
+}
+$$('[data-mode]').forEach(b=>b.onclick=()=>{
+  const m=b.dataset.mode; if(m==='pages'){setView('grid');} if(m==='merge'){toast('合并模式：此效果稿仅演示阅读 / 批注两种模式');return;}
+  setMode(m==='pages'?'read':m); if(m==='pages'){$$('[data-mode]').forEach(x=>x.classList.toggle('on',x.dataset.mode==='pages'));}
+});
+
+/* 工具按钮：单击切换，长按/右键弹出子工具 */
+$$('#dock .tb').forEach(b=>{
+  let timer;
+  b.addEventListener('pointerdown',e=>{ if(b.dataset.group){timer=setTimeout(()=>{openFly(b);timer=null},380);} });
+  b.addEventListener('pointerup',()=>{ if(b.dataset.group){ if(timer){clearTimeout(timer);timer=null;setTool(b.dataset.tool);} } else setTool(b.dataset.tool); });
+  b.addEventListener('pointerleave',()=>{if(timer){clearTimeout(timer);timer=null}});
+  b.addEventListener('contextmenu',e=>{e.preventDefault(); if(b.dataset.group) openFly(b);});
+});
+const fly=$('#fly');
+function openFly(btn){
+  const g=btn.dataset.group;
+  fly.innerHTML=GROUPS[g].map(t=>`<button class="tb ${tool===t?'on ann':''}" data-t="${t}" data-tip="${TOOLNAME[t]}"><svg class="i"><use href="#i-${GICON[t]}"/></svg></button>`).join('');
+  const r=btn.getBoundingClientRect(), s=stage.getBoundingClientRect();
+  const vert=dock.classList.contains('v');
+  fly.style.flexDirection=vert?'row':'column';
+  fly.classList.add('show');
+  const fr=fly.getBoundingClientRect();
+  if(vert){ const right=dockPos==='right'; fly.style.left=(right? r.left-s.left-fr.width-10 : r.right-s.left+10)+'px'; fly.style.top=(r.top-s.top-6)+'px'; }
+  else { const bottom=dockPos==='bottom'; fly.style.left=(r.left-s.left-6)+'px'; fly.style.top=(bottom? r.top-s.top-fr.height-10 : r.bottom-s.top+10)+'px'; }
+  fly.querySelectorAll('button').forEach(x=>x.onclick=()=>{setTool(x.dataset.t);fly.classList.remove('show')});
+  bindTips(fly);
+}
+document.addEventListener('pointerdown',e=>{ if(!fly.contains(e.target)&&!e.target.closest('[data-group]')) fly.classList.remove('show'); if(!e.target.closest('#colorBtn')&&!e.target.closest('.colorfly')) $$('.colorfly').forEach(x=>x.remove()); });
+
+/* 颜色快捷按钮 */
+$('#colorBtn').onclick=e=>{
+  $$('.colorfly').forEach(x=>x.remove());
+  const f=document.createElement('div'); f.className='fly glass show colorfly'; f.style.flexDirection=dock.classList.contains('v')?'column':'row';
+  f.innerHTML=COLORS.map(c=>`<button class="colorbtn" data-c="${c}"><i style="background:${c}"></i></button>`).join('');
+  stage.appendChild(f);
+  const r=$('#colorBtn').getBoundingClientRect(), s=stage.getBoundingClientRect(), fr=f.getBoundingClientRect();
+  if(dock.classList.contains('v')){f.style.left=(dockPos==='right'?r.left-s.left-fr.width-10:r.right-s.left+10)+'px';f.style.top=Math.max(8,r.bottom-s.top-fr.height+6)+'px';}
+  else{f.style.left=(r.left-s.left-6)+'px';f.style.top=(dockPos==='bottom'?r.top-s.top-fr.height-10:r.bottom-s.top+10)+'px';}
+  f.querySelectorAll('button').forEach(b=>b.onclick=()=>{setColor(b.dataset.c);f.remove()});
+};
+function setColor(c){color=c;$('#colorDot').style.background=c;$$('#dock .sw').forEach(s=>s.style.background=c);
+  if(selected>=0){anns[selected].color=c;drawAnns();} renderDots();}
+
+/* ---------------- 属性卡 ---------------- */
+function renderDots(){ $('#dots').innerHTML=COLORS.map(c=>`<i style="background:${c}" class="${c===(selected>=0?anns[selected].color:color)?'on':''}" data-c="${c}"></i>`).join(''); $$('#dots i').forEach(d=>d.onclick=()=>setColor(d.dataset.c)); }
+function updateProps(){
+  const p=$('#props'); const isSel=selected>=0; const t=isSel?anns[selected].type:tool;
+  const show=isSel||(mode==='annot'&&DRAW.concat(PLACE).includes(tool));
+  p.classList.toggle('show',show);
+  if(!show) return;
+  $('#propTitle').textContent=(TOOLNAME[t]||'批注')+(isSel?' · 已选中':'属性');
+  $('#propHint').textContent=isSel?'拖动移动，Delete 删除；修改后立即生效。':(HINT[t]||'');
+  $('#selRow').style.display=isSel?'flex':'none';
+  const hasStroke=['rect','ellipse','line','arrow','ink'].includes(t);
+  $('#swLbl').style.display=$('#sw').style.display=hasStroke?'block':'none';
+  renderDots();
+  // 搜索展开时属性卡下移
+  p.style.top=$('#search').classList.contains('open')?'64px':'64px';
+}
+$('#propClose').onclick=()=>{selected=-1;drawAnns();setTool('select',{silent:true});};
+$('#op').oninput=e=>{$('#opv').textContent=e.target.value; if(selected>=0){anns[selected].op=e.target.value/100*(anns[selected].type==='highlight'?.45:1);drawAnns();}};
+$('#sw').oninput=e=>{$('#swv').textContent=e.target.value; if(selected>=0){anns[selected].sw=+e.target.value;drawAnns();}};
+$('#delAnn').onclick=()=>{ if(selected>=0){anns.splice(selected,1);selected=-1;drawAnns();updateProps();toast('已删除批注 · Ctrl+Z 撤销');} };
+
+/* ---------------- 视图 / 缩放 ---------------- */
+let zoom=1, view='double';
+const BASE=560*0.62;
+function applyZoom(){ pagesEl.style.setProperty('--page-w',(BASE*zoom)+'px'); pagesEl.style.setProperty('--s',(BASE*zoom/560).toFixed(5)); $('#zoomv').textContent=Math.round(zoom*100)+'%'; }
+function setZoom(z,anchor){
+  const old=zoom; zoom=Math.min(4,Math.max(.25,z));
+  const ax=anchor?anchor.x:canvas.clientWidth/2, ay=anchor?anchor.y:canvas.clientHeight/2;
+  const cx=canvas.scrollLeft+ax, cy=canvas.scrollTop+ay;
+  applyZoom();
+  canvas.scrollLeft=cx*zoom/old-ax; canvas.scrollTop=cy*zoom/old-ay;
+}
+function setView(v){ view=v; pagesEl.className='pages '+v; $$('[data-view]').forEach(b=>b.classList.toggle('on',b.dataset.view===v)); if(v!=='grid') applyZoom(); toast(`<b>${{single:'单页连续',double:'双页（封面单独）',grid:'页面网格'}[v]}</b>`); }
+$$('[data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));
+$('#zIn').onclick=()=>setZoom(zoom*1.2); $('#zOut').onclick=()=>setZoom(zoom/1.2); $('#zoomv').onclick=()=>setZoom(1.6129);
+$('#fitW').onclick=()=>{ const cols=view==='double'?2:1; setZoom(((canvas.clientWidth-200-(cols-1)*18)/cols)/BASE); };
+$('#fitP').onclick=()=>{ const h=canvas.clientHeight-80; setZoom((h*210/297)/BASE); };
+canvas.addEventListener('wheel',e=>{ if(e.ctrlKey){e.preventDefault(); const r=canvas.getBoundingClientRect(); setZoom(zoom*(e.deltaY<0?1.1:1/1.1),{x:e.clientX-r.left,y:e.clientY-r.top});} },{passive:false});
+canvas.addEventListener('scroll',()=>{ // 当前页
+  const mid=canvas.getBoundingClientRect().top+canvas.clientHeight/3; let cur=0, rowTop=-1e9;
+  $$('.page').forEach((p,i)=>{ const t=p.getBoundingClientRect().top; if(t<mid&&t>rowTop+2){cur=i;rowTop=t;} });
+  $('#pgIn').value=cur+1; $$('.th').forEach((t,i)=>t.classList.toggle('on',i===cur));
+  idleViewbar();
+});
+function goPage(i){ const p=$$('.page')[i]; if(p) canvas.scrollTo({top:p.offsetTop-24,behavior:'smooth'}); }
+$('#pgIn').onchange=e=>goPage(Math.max(0,Math.min(PAGES.length-1,(+e.target.value||1)-1)));
+
+/* ---------------- 画布交互：抓手 / 放大 / 选择 / 绘制 ---------------- */
+let drag=null;
+function pagePt(pg,e){ const r=pg.getBoundingClientRect(); return {x:(e.clientX-r.left)/r.width*560,y:(e.clientY-r.top)/r.height*792}; }
+canvas.addEventListener('pointerdown',e=>{
+  if(e.button!==0) return;
+  const pg=e.target.closest('.page');
+  if(tool==='hand'){ drag={k:'pan',x:e.clientX,y:e.clientY,sl:canvas.scrollLeft,st:canvas.scrollTop}; canvas.classList.add('drag'); canvas.setPointerCapture(e.pointerId); return; }
+  if(tool==='zoom'){
+    if(e.altKey){const r=canvas.getBoundingClientRect();setZoom(zoom/1.5,{x:e.clientX-r.left,y:e.clientY-r.top});return;}
+    const box=document.createElement('div'); box.style.cssText='position:absolute;border:1.5px solid #5b8ff0;background:rgba(47,111,228,.12);z-index:50;pointer-events:none;border-radius:3px';
+    stage.appendChild(box); drag={k:'zoom',x:e.clientX,y:e.clientY,box}; canvas.setPointerCapture(e.pointerId); return;
+  }
+  if(tool==='select'){
+    const a=e.target.closest('.a'); selected=a?+a.dataset.i:-1; drawAnns(); updateProps();
+    if(a&&pg){ const p0=pagePt(pg,e); drag={k:'move',pg,p0,orig:JSON.parse(JSON.stringify(anns[selected]))}; canvas.setPointerCapture(e.pointerId);}
+    return;
+  }
+  if(!pg) return;
+  const p=pagePt(pg,e), P=+pg.dataset.p, base={page:P,color,op:tool==='highlight'?.45:1,sw:+$('#sw').value};
+  if(PLACE.includes(tool)){
+    const extra={text:{t:'在此输入文字'},note:{},image:{},stamp:{},sign:{}}[tool];
+    if(tool==='image'){ anns.push({...base,type:'rect',x:p.x-40,y:p.y-30,w:80,h:60,color:'#9aa',op:1,sw:1}); }
+    else anns.push({...base,type:tool,x:p.x,y:p.y,...extra});
+    selected=anns.length-1; drawAnns(); updateProps(); toast(`已放置<b>${TOOLNAME[tool]}</b> · Esc 返回选择`); return;
+  }
+  let a;
+  if(['line','arrow'].includes(tool)) a={...base,type:tool,x1:p.x,y1:p.y,x2:p.x,y2:p.y};
+  else if(tool==='ink') a={...base,type:'ink',d:`M${p.x.toFixed(1)} ${p.y.toFixed(1)}`};
+  else a={...base,type:tool,x:p.x,y:p.y,w:0,h:0};
+  anns.push(a); drag={k:'draw',pg,p0:p,a}; canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove',e=>{
+  if(!drag) return;
+  if(drag.k==='pan'){ canvas.scrollLeft=drag.sl-(e.clientX-drag.x); canvas.scrollTop=drag.st-(e.clientY-drag.y); return; }
+  if(drag.k==='zoom'){ const s=stage.getBoundingClientRect(); const x=Math.min(e.clientX,drag.x)-s.left,y=Math.min(e.clientY,drag.y)-s.top;
+    Object.assign(drag.box.style,{left:x+'px',top:y+'px',width:Math.abs(e.clientX-drag.x)+'px',height:Math.abs(e.clientY-drag.y)+'px'}); return; }
+  const p=pagePt(drag.pg,e);
+  if(drag.k==='move'){ const a=anns[selected],o=drag.orig,dx=p.x-drag.p0.x,dy=p.y-drag.p0.y;
+    if('x1' in o){a.x1=o.x1+dx;a.y1=o.y1+dy;a.x2=o.x2+dx;a.y2=o.y2+dy;}
+    else if(o.type==='ink'){a.d=o.d.replace(/(-?[\d.]+) (-?[\d.]+)/g,(m,x,y)=>`${(+x+dx).toFixed(1)} ${(+y+dy).toFixed(1)}`);}
+    else {a.x=o.x+dx;a.y=o.y+dy;} drawAnns(); return; }
+  const a=drag.a, p0=drag.p0;
+  if('x1' in a){ let x2=p.x,y2=p.y; if(e.shiftKey){const ang=Math.round(Math.atan2(y2-p0.y,x2-p0.x)/(Math.PI/4))*(Math.PI/4),L=Math.hypot(x2-p0.x,y2-p0.y);x2=p0.x+L*Math.cos(ang);y2=p0.y+L*Math.sin(ang);} a.x2=x2;a.y2=y2; }
+  else if(a.type==='ink') a.d+=` L${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+  else if(['highlight','underline','strike'].includes(a.type)&&!e.ctrlKey){ a.x=Math.min(p0.x,p.x);a.w=Math.abs(p.x-p0.x);a.h=14;a.y=p0.y-9; }
+  else { let w=p.x-p0.x,h=p.y-p0.y; if(e.shiftKey){const m=Math.max(Math.abs(w),Math.abs(h));w=Math.sign(w||1)*m;h=Math.sign(h||1)*m;} a.x=Math.min(p0.x,p0.x+w);a.y=Math.min(p0.y,p0.y+h);a.w=Math.abs(w);a.h=Math.abs(h); }
+  drawAnns();
+});
+canvas.addEventListener('pointerup',e=>{
+  if(!drag) return;
+  if(drag.k==='pan') canvas.classList.remove('drag');
+  if(drag.k==='zoom'){ const w=Math.abs(e.clientX-drag.x),h=Math.abs(e.clientY-drag.y),r=canvas.getBoundingClientRect(); drag.box.remove();
+    if(w<8||h<8) setZoom(zoom*1.5,{x:e.clientX-r.left,y:e.clientY-r.top});
+    else { const f=Math.min(canvas.clientWidth/w,canvas.clientHeight/h)*.9; const cx=(Math.min(e.clientX,drag.x)+w/2)-r.left, cy=(Math.min(e.clientY,drag.y)+h/2)-r.top;
+      setZoom(zoom*f,{x:cx,y:cy}); canvas.scrollLeft+= cx-canvas.clientWidth/2; canvas.scrollTop+= cy-canvas.clientHeight/2; } }
+  if(drag.k==='draw'){ const a=drag.a; const tiny=('x1' in a)?Math.hypot(a.x2-a.x1,a.y2-a.y1)<4:a.type==='ink'?a.d.split('L').length<3:(a.w<4&&a.h<4);
+    if(tiny){anns.pop();} drawAnns(); }
+  drag=null;
+});
+
+/* ---------------- 键盘 ---------------- */
+const KEYMAP={v:'select',h:'hand',z:'zoom',t:'text',n:'note',u:'highlight',r:'rect',p:'ink',i:'image',s:'stamp',g:'sign'};
+let spaceHeld=false;
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT') { if(e.key==='Escape'){e.target.blur();closeSearch();} return; }
+  if(e.ctrlKey&&e.key.toLowerCase()==='f'){e.preventDefault();openSearch();return;}
+  if(e.ctrlKey&&(e.key==='='||e.key==='+')){e.preventDefault();setZoom(zoom*1.2);return;}
+  if(e.ctrlKey&&e.key==='-'){e.preventDefault();setZoom(zoom/1.2);return;}
+  if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='d'){e.preventDefault();setView(view==='double'?'single':'double');return;}
+  if(e.code==='Space'&&!spaceHeld&&tool!=='hand'){ e.preventDefault(); spaceHeld=true; prevTool=tool; setTool('hand',{silent:true}); toast('<b>临时抓手</b>　松开空格返回'); return; }
+  if(e.key==='Escape'){ selected=-1; drawAnns(); setTool('select'); return; }
+  if((e.key==='Delete'||e.key==='Backspace')&&selected>=0){ $('#delAnn').click(); return; }
+  if(e.key==='F4'){e.preventDefault();toggleSide();return;}
+  const t=KEYMAP[e.key.toLowerCase()]; if(t&&!e.ctrlKey&&!e.altKey){ if(!['select','hand','zoom'].includes(t)&&mode!=='annot') setMode('annot'); setTool(t); }
+});
+document.addEventListener('keyup',e=>{ if(e.code==='Space'&&spaceHeld){ spaceHeld=false; if(prevTool) setTool(prevTool,{silent:true}); prevTool=null; } });
+
+/* ---------------- 侧栏 / 搜索 ---------------- */
+function toggleSide(){ $('#side').classList.toggle('hidden'); setTimeout(placeDock,260); }
+$('#sideBtn').onclick=toggleSide;
+function openSearch(){ $('#search').classList.add('open'); setTimeout(()=>$('#searchIn').focus(),200); }
+function closeSearch(){ $('#search').classList.remove('open'); }
+$('#searchIcon').onclick=()=>$('#search').classList.contains('open')?closeSearch():openSearch();
+$('#searchClose').onclick=closeSearch;
+
+/* ---------------- 工具坞拖动吸附 ---------------- */
+let dockPos='left';
+function placeDock(){
+  const W=stage.clientWidth,H=stage.clientHeight;
+  dock.classList.toggle('v',dockPos==='left'||dockPos==='right'); dock.classList.toggle('h',dockPos==='top'||dockPos==='bottom');
+  $('#gripIco use').setAttribute('href',dock.classList.contains('v')?'#i-grip':'#i-gripv');
+  const r=dock.getBoundingClientRect();
+  let x,y;
+  if(dockPos==='left'){x=16;y=Math.max(62,Math.min((H-r.height)/2,H-r.height-16));}
+  if(dockPos==='right'){x=W-r.width-16;y=Math.max(62,Math.min((H-r.height)/2,H-r.height-16));}
+  if(dockPos==='top'){x=(W-r.width)/2;y=14;}
+  if(dockPos==='bottom'){x=(W-r.width)/2;y=H-r.height-74;}
+  dock.style.left=x+'px'; dock.style.top=y+'px';
+  // 侧栏按钮让位
+  $('#sideBtn').style.display='grid';
+  // 属性卡避让右侧工具坞
+  $('#props').style.right=(dockPos==='right'? r.width+28 : 16)+'px';
+  $('#search').style.right=(dockPos==='right'? r.width+28 : 16)+'px';
+  $$('#optDock button').forEach(b=>b.classList.toggle('on',b.dataset.pos===dockPos));
+}
+function setDockPos(p){ dockPos=p; dock.style.transform=''; placeDock(); requestAnimationFrame(placeDock); }
+(()=>{
+  let st=null; const grip=$('#grip');
+  const zones={L:$('#snapL'),R:$('#snapR'),T:$('#snapT'),B:$('#snapB')};
+  function layoutZones(){ const W=stage.clientWidth,H=stage.clientHeight;
+    Object.assign(zones.L.style,{left:'8px',top:'60px',width:'64px',height:(H-140)+'px'});
+    Object.assign(zones.R.style,{left:(W-72)+'px',top:'60px',width:'64px',height:(H-140)+'px'});
+    Object.assign(zones.T.style,{left:'90px',top:'6px',width:(W-180)+'px',height:'60px'});
+    Object.assign(zones.B.style,{left:'90px',top:(H-140)+'px',width:(W-180)+'px',height:'60px'}); }
+  function which(x,y){ const W=stage.clientWidth,H=stage.clientHeight; const d={left:x,right:W-x,top:y,bottom:H-y}; return Object.entries(d).sort((a,b)=>a[1]-b[1])[0][0]; }
+  grip.addEventListener('pointerdown',e=>{ const s=stage.getBoundingClientRect(),r=dock.getBoundingClientRect();
+    st={ox:e.clientX-r.left,oy:e.clientY-r.top,s}; dock.classList.add('dragging'); grip.setPointerCapture(e.pointerId); layoutZones(); hideTip(); });
+  grip.addEventListener('pointermove',e=>{ if(!st) return; const x=e.clientX-st.s.left,y=e.clientY-st.s.top;
+    dock.style.left=(x-st.ox)+'px'; dock.style.top=(y-st.oy)+'px';
+    const w=which(x,y); Object.entries(zones).forEach(([k,z])=>z.classList.toggle('hot',{L:'left',R:'right',T:'top',B:'bottom'}[k]===w)); });
+  grip.addEventListener('pointerup',e=>{ if(!st) return; const x=e.clientX-st.s.left,y=e.clientY-st.s.top; dock.classList.remove('dragging');
+    Object.values(zones).forEach(z=>z.classList.remove('hot')); st=null; setDockPos(which(x,y)); });
+})();
+window.addEventListener('resize',placeDock);
+
+/* ---------------- tooltip / toast ---------------- */
+const tip=$('#tip');
+function bindTips(root=document){
+  root.querySelectorAll('[data-tip]').forEach(el=>{
+    el.addEventListener('mouseenter',()=>{
+      tip.innerHTML=el.dataset.tip+(el.dataset.key?`<kbd>${el.dataset.key}</kbd>`:'');
+      const r=el.getBoundingClientRect(),s=stage.getBoundingClientRect(); tip.classList.add('show');
+      const tr=tip.getBoundingClientRect(); const inDock=el.closest('#dock'); let x,y;
+      if(inDock&&dock.classList.contains('v')){ x=dockPos==='right'?r.left-s.left-tr.width-10:r.right-s.left+10; y=r.top-s.top+(r.height-tr.height)/2; }
+      else if(el.closest('#viewbar')||(inDock&&dockPos==='bottom')){ x=r.left-s.left+(r.width-tr.width)/2; y=r.top-s.top-tr.height-8; }
+      else { x=r.left-s.left+(r.width-tr.width)/2; y=r.bottom-s.top+8; }
+      tip.style.left=Math.max(6,Math.min(stage.clientWidth-tr.width-6,x))+'px'; tip.style.top=y+'px';
+    });
+    el.addEventListener('mouseleave',hideTip);
+  });
+}
+function hideTip(){tip.classList.remove('show')}
+let tt; function toast(h){ const t=$('#toast'); t.innerHTML=h; t.classList.add('show'); clearTimeout(tt); tt=setTimeout(()=>t.classList.remove('show'),2200); }
+
+/* 视图条闲置淡出 */
+let vbMode='idle', vbT;
+function idleViewbar(){ const v=$('#viewbar'); if(vbMode!=='idle') return; v.classList.remove('idle'); clearTimeout(vbT); vbT=setTimeout(()=>v.classList.add('idle'),1800); }
+$$('#optVb button').forEach(b=>b.onclick=()=>{ vbMode=b.dataset.vb; $$('#optVb button').forEach(x=>x.classList.toggle('on',x===b));
+  const v=$('#viewbar'); v.style.display=vbMode==='off'?'none':'flex'; v.classList.toggle('idle',vbMode==='idle'); });
+$$('#optDock button').forEach(b=>b.onclick=()=>setDockPos(b.dataset.pos));
+$$('#optTop button').forEach(b=>b.onclick=()=>{ document.body.className=b.dataset.top; $$('#optTop button').forEach(x=>x.classList.toggle('on',x===b)); setTimeout(placeDock,30); });
+$('#viewbar').addEventListener('mouseenter',()=>{clearTimeout(vbT);$('#viewbar').classList.remove('idle')});
+$('#viewbar').addEventListener('mouseleave',idleViewbar);
+$('#demoMin').onclick=()=>{ $('#demo').classList.toggle('min'); $('#demoMin').textContent=$('#demo').classList.contains('min')?'＋':'－'; };
+
+/* ---------------- 启动 ---------------- */
+renderPages(); applyZoom(); bindTips(); placeDock(); renderDots(); idleViewbar();
+setTimeout(()=>{ goPage(1); toast('工具已改为<b>悬浮工具坞</b>：V 选择 · H 抓手 · 空格临时抓手'); },120);
+</script>
+</body>
+</html>

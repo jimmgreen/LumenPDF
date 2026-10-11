@@ -51,6 +51,10 @@ private:
     // 当前界面（主页 / 阅读 / 批注 / 页面 / 合并）的默认状态栏提示。
     std::wstring ContextHint()const;
     void SetHand(bool on);
+    // v3 悬浮工具坞：按当前手型 / 框选放大 / 批注工具刷新各按钮的选中态与分组按钮图标。
+    void SyncDock();
+    // 工具坞分组按钮（标记 / 形状）：再次点击已选中的分组时弹出组内工具菜单。
+    void ToolGroupMenu(lumen::Button& anchor,std::initializer_list<Tool> tools);
     void ToolKey(Tool tool);
     void CycleTool(std::initializer_list<Tool> order,Tool fallback);
     void SpaceKey(bool down,bool repeat);
@@ -442,7 +446,14 @@ private:
     lumen::Button* imageRotate_{};
     lumen::Button *previewButton_{},*exportButton_{},*queueUp_{},*queueDown_{},*queueRemove_{};
     lumen::Column *readPane_{},*mergePane_{},*properties_{};
-    lumen::Row *tools_{},*readerTools_{},*annotationTools_{},*pageTools_{},*header_{};
+    // v3：tools_ 是叠在画布上的悬浮层（穿透容器）；readerTools_ = 右上搜索卡，annotationTools_ = 工具坞里的批注工具组，
+    // pageTools_ = 页面模式顶部居中的页面操作卡。
+    lumen::Panel *tools_{},*readerTools_{},*annotationTools_{},*pageTools_{};
+    lumen::Row* header_{};
+    lumen::Column *rail_{},*dock_{};   // 左侧模式栏、左侧悬浮工具坞
+    lumen::Row* textBar_{};            // 页内编辑文字时顶部居中的“完成 / 取消”卡片
+    lumen::Button *selectButton_{},*zoomBoxButton_{},*markupButton_{},*shapeButton_{},*printButton_{},*copyPageButton_{};
+    std::wstring windowTitle_{L"LumenPDF"};   // 完整窗口标题（任务栏 / Alt+Tab）；标签显示在标题栏时标题栏本身不再重复文件名
     PdfCanvas *canvas_{},*thumbs_{};
     lumen::ListView *outline_{},*queueList_{};
     lumen::Label *name_{},*status_{},*pageLabel_{},*propLabel_{},*mergeStatus_{},*hitLabel_{},*titleSep_{},*pageHint_{};
@@ -500,7 +511,7 @@ private:
     lumen::CheckBox *fill_{};
     lumen::Button *applyProps_{};
     std::vector<std::pair<lumen::Button*,uint32_t>> colorButtons_;
-    Tool currentTool_{Tool::Select},lastMarkup_{Tool::Highlight},lastDrawing_{Tool::Rectangle};
+    Tool currentTool_{Tool::Select},lastMarkup_{Tool::Highlight},lastDrawing_{Tool::Rectangle},lastShape_{Tool::Rectangle};
     lumen::Button* handButton_{};
     lumen::Row* sidebar_{};         // 侧栏外壳（内容列 + 拖动条），显示 / 隐藏作用于整体
     lumen::Column* sideColumn_{};   // 侧栏内容列，宽度由拖动条或设置决定

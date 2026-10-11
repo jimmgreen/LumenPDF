@@ -3,6 +3,7 @@
 #include "app_log.h"
 #include <lumen/Menu.h>
 #include <lumen/Dialog.h>
+#include <lumen/TitleBar.h>
 #include <algorithm>
 #include <fstream>
 #include <cstring>
@@ -88,6 +89,8 @@ void Application::SyncDocumentTabs(){
     if(activeDocument_){activeDocument_->title=name_->Text();activeDocument_->source=source_;activeDocument_->info=info_;activeDocument_->preview=preview_;activeDocument_->previewFiles=previewFiles_;}
     for(const auto& doc:documents_)documentTabs_->Title(std::to_wstring(doc->id),(doc->info.dirty?L"● ":L"")+doc->title);
     documentBar_->Visible(!documents_.empty()&&!presenting_);documentTabs_->Enabled(!busy_);splitButton_->Enabled(!busy_&&loaded_);
+    // v3：标签显示在标题栏里时，标题栏不再重复文件名（只留一个空格：空标题会画出 LUMEN 占位字）；任务栏 / Alt+Tab 仍用完整窗口标题。
+    if(auto* bar=window_.TitleBar()){const std::wstring want=documentBar_->Visible()?std::wstring(L" "):windowTitle_;if(bar->Title()!=want)bar->Title(want);}
     primaryCaption_->Text(L"正在编辑："+(loaded_?name_->Text():std::wstring{}));primaryCaption_->Visible(splitMode_!=0);
     if(referenceTools_)referenceTools_->Enabled(!busy_);
 }
