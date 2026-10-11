@@ -608,13 +608,28 @@ void Application::Build(){
     auto& stage=primaryPane_->Add<ZStack>();stage.Grow();stage.Clip(true);
     canvas_=&stage.Add<PdfCanvas>();canvas_->Grow();
     auto& overlay=stage.Add<ui::PassStack>();overlay.Grow();tools_=&overlay;
+    // 顶部居中卡片层与右上卡片层先于工具坞创建：坞（及展开的色板）绘制在卡片之上，不会被属性卡遮住。
+    auto& topLayer=overlay.Add<ui::PassColumn>();topLayer_=&topLayer;topLayer.Grow();topLayer.AlignCross(CrossAlign::Center);topLayer.Padding(12,12);topLayer.Spacing(8);
+    auto& rightLayer=overlay.Add<ui::PassColumn>();rightLayer_=&rightLayer;rightLayer.Grow();rightLayer.AlignCross(CrossAlign::End);rightLayer.Padding(22,12);rightLayer.Spacing(8);
     // 左侧竖排工具坞（垂直居中）：选择 / 手型 / 框选放大；批注模式下追加批注工具与签名。
     // 停靠边由 SetDockSide 决定（默认左侧竖排）；顶部手柄可拖到左 / 右 / 顶 / 底吸附，位置记入设置。
     auto& dockLayer=overlay.Add<ui::DockLayer>();dockLayer_=&dockLayer;dockLayer.Grow();dockLayer.Orientation(lumen::StackPanel::Orient::Horizontal);
     dockLayer.AlignCross(CrossAlign::Center);dockLayer.Padding(12,12);
-    dock_=&ui::Floating(dockLayer.Add<Column>());dock_->Padding(5,6);dock_->Spacing(3);dock_->AlignCross(CrossAlign::Center);
+    // 坞与颜色色板同组：色板贴在坞的内侧（停左 / 顶时在后，停右 / 底时在前），交叉轴对齐坞末端的颜色点。
+    auto& dockGroup=dockLayer.Add<ui::PassColumn>();dockGroup_=&dockGroup;dockGroup.Spacing(8);dockGroup.AlignCross(CrossAlign::End);
+    auto palette=[this](lumen::StackPanel& parent){
+        auto& card=ui::Floating(parent.Add<Column>());card.Padding(5,6);card.Spacing(2);card.AlignCross(CrossAlign::Center);card.Visible(false);
+        for(uint32_t rgb:ui::AnnotationColors){
+            auto& swatch=card.Add<ui::ColorSwatch>(rgb);
+            swatch.ToolTip(L"设为此颜色").AccessibleName(L"快捷颜色");swatch.OnClick([this,rgb]{QuickColor(rgb);});
+        }
+        return &card;
+    };
+    colorPalettes_[0]=palette(dockGroup);
+    dock_=&ui::Floating(dockGroup.Add<Column>());dock_->Padding(5,6);dock_->Spacing(3);dock_->AlignCross(CrossAlign::Center);
+    colorPalettes_[1]=palette(dockGroup);
     dockGrip_=&dock_->Add<ui::DockGrip>();dockGrip_->ToolTip(L"拖动可吸附到左 / 右 / 顶部 / 底部");dockGrip_->AccessibleName(L"移动工具坞");
-    dockGrip_->drag_start=[this](lumen::Point at){dockLayer_->BeginDrag(at);};
+    dockGrip_->drag_start=[this](lumen::Point at){ShowColorPalette(false);dockLayer_->BeginDrag(at);};
     dockGrip_->drag_move=[this](lumen::Point at){dockLayer_->DragTo(at);};
     dockGrip_->drag_end=[this](lumen::Point at){const int side=dockLayer_->SideAt(at);dockLayer_->EndDrag();SetDockSide(side,true);};
     dockGrip_->drag_cancel=[this]{dockLayer_->EndDrag();};
@@ -646,18 +661,12 @@ void Application::Build(){
     dockTool(Tool::Ink,L"D / Shift+D 切换");dockTool(Tool::Image,nullptr);dockTool(Tool::Stamp,L"K");
     signButton_=&DockBtn(annotationDock,ui::Sign,L"填写与签名：签名库、日期、✓ / ✗",[this]{SetHand(false);SignatureMenu();});
     signButton_->AccessibleName(L"签名");
-    // 颜色快捷点：显示当前工具 / 选中批注的颜色，点击在坞内展开色板，选色立即生效（精细调整仍在属性卡）。
+    // 颜色快捷点：显示当前工具 / 选中批注的颜色，点击在坞旁展开色板，选色立即生效（精细调整仍在属性卡）。
     dockSeparators_.push_back(&annotationDock.Add<ui::DockSeparator>());
     colorDot_=&annotationDock.Add<ui::ColorDot>();
     colorDot_->ToolTip(L"颜色：点击展开色板，立即应用到当前工具或选中的批注").AccessibleName(L"批注颜色");
-    colorDot_->OnClick([this]{const bool open=!colorPalette_->Visible();colorPalette_->Visible(open);colorDot_->Open(open);});
-    colorPalette_=&annotationDock.Add<Column>();colorPalette_->Spacing(3);colorPalette_->AlignCross(CrossAlign::Center);colorPalette_->Visible(false);
-    for(uint32_t rgb:ui::AnnotationColors){
-        auto& swatch=colorPalette_->Add<ui::ColorSwatch>(rgb);
-        swatch.ToolTip(L"设为此颜色").AccessibleName(L"快捷颜色");swatch.OnClick([this,rgb]{QuickColor(rgb);});
-    }
+    colorDot_->OnClick([this]{ShowColorPalette(!colorOpen_);});
     // 顶部居中：页面模式的页面操作卡；页内编辑文字时的“完成 / 取消”卡。
-    auto& topLayer=overlay.Add<ui::PassColumn>();topLayer_=&topLayer;topLayer.Grow();topLayer.AlignCross(CrossAlign::Center);topLayer.Padding(12,12);topLayer.Spacing(8);
     auto& pageCard=ui::Floating(topLayer.Add<Row>());pageCard.Padding(8,5);pageCard.Spacing(4);pageCard.AlignCross(CrossAlign::Center);pageTools_=&pageCard;
     Btn(*pageTools_,L"更多页面工具",[this]{PageToolsMenu();}).Glyph(icon::kMore);
     Btn(*pageTools_,L"旋转 90°",[this]{auto pages=SelectedPages();Task(L"旋转页面",[pages](Engine&e,const Cancel&){e.document.RotatePages(pages,90);});});
@@ -674,7 +683,6 @@ void Application::Build(){
     cancelText_=&Btn(*textBar_,L"取消",[this]{FinishText(false);});
     finishText_->Visible(false);cancelText_->Visible(false);
     // 右上：阅读模式的搜索卡；批注模式的属性卡（在下方 BuildAnnotationProperties 之前创建）。右侧留出画布滚动条的位置。
-    auto& rightLayer=overlay.Add<ui::PassColumn>();rightLayer_=&rightLayer;rightLayer.Grow();rightLayer.AlignCross(CrossAlign::End);rightLayer.Padding(22,12);rightLayer.Spacing(8);
     auto& searchCard=ui::Floating(rightLayer.Add<Row>());searchCard.Padding(8,5);searchCard.Spacing(2);searchCard.AlignCross(CrossAlign::Center);readerTools_=&searchCard;
     search_=&readerTools_->Add<TextBox>().Role(TextRole::Caption).Glyph(icon::kSearch).Placeholder(L"搜索文档  ·  Ctrl+F").OnSubmit([this]{Search();});Width(*search_,220);
     search_->ToolTip(L"回车搜索；再按回车跳到下一处，Shift+回车上一处");
@@ -879,9 +887,11 @@ void Application::SetDockSide(int side,bool save){
     // 右侧让出画布滚动条；底部停在视图条上方。
     dock_->Margin(Thickness{0,0,side==ui::DockLayer::Right?10.0f:0.0f,side==ui::DockLayer::Bottom?60.0f:0.0f});
     const Orient inner=vertical?Orient::Vertical:Orient::Horizontal;
+    dockGroup_->Orientation(vertical?Orient::Horizontal:Orient::Vertical);
+    for(auto* card:colorPalettes_){card->Orientation(inner);card->Padding(vertical?5.0f:6.0f,vertical?6.0f:5.0f);}
+    if(colorOpen_){colorOpen_=false;ShowColorPalette(true);}
     dock_->Orientation(inner);dock_->Padding(vertical?5.0f:6.0f,vertical?6.0f:5.0f);
     static_cast<lumen::StackPanel*>(annotationTools_)->Orientation(inner);
-    colorPalette_->Orientation(inner);
     for(auto* separator:dockSeparators_)separator->Vertical(!vertical);
     dockGrip_->Vertical(vertical);
     // 停在右侧时搜索卡 / 属性卡左移让位；停在顶部时顶部居中卡片和右侧卡片下移让位；停在底部时 toast 上移。
@@ -901,15 +911,23 @@ void Application::PollViewBar(){
     if(!viewLayer_||!viewGroup_||!viewGroup_->Visible())return;
     bool keep=pageBox_&&pageBox_->HasFocus();
     HWND hwnd=static_cast<HWND>(window_.NativeHandle());POINT pt{};
-    if(!keep&&hwnd&&GetForegroundWindow()==hwnd&&GetCursorPos(&pt)&&WindowFromPoint(pt)==hwnd&&ScreenToClient(hwnd,&pt)){
+    if(!keep&&hwnd&&GetForegroundWindow()==hwnd&&GetCursorPos(&pt)&&GetAncestor(WindowFromPoint(pt),GA_ROOT)==hwnd&&ScreenToClient(hwnd,&pt)){
         const UINT dpi=GetDpiForWindow(hwnd);const float scale=dpi?dpi/96.0f:1.0f;
         keep=viewGroup_->AbsoluteBounds().Inset(-24,-24).Contains(lumen::Point{pt.x/scale,pt.y/scale});
     }
     if(keep){WakeViewBar();return;}
     if(viewLayer_->Target()>.5f&&std::chrono::steady_clock::now()-viewWoken_>std::chrono::milliseconds(1800))viewLayer_->FadeTo(.35f,6);
 }
+// 色板显示在坞的内侧：停左 / 顶时用坞后面那张，停右 / 底时用前面那张。
+void Application::ShowColorPalette(bool open){
+    if(!colorDot_||!colorPalettes_[0])return;
+    colorOpen_=open;
+    const bool before=dockSide_==ui::DockLayer::Right||dockSide_==ui::DockLayer::Bottom;
+    colorPalettes_[0]->Visible(open&&before);colorPalettes_[1]->Visible(open&&!before);
+    colorDot_->Open(open);
+}
 void Application::SyncColorDot(){
-    if(!colorDot_||!colorPalette_)return;
+    if(!colorDot_||!colorPalettes_[0])return;
     auto it=std::find_if(annotations_.begin(),annotations_.end(),[this](const auto& a){return a.id==annotation_;});
     const bool selected=annotation_>=0&&it!=annotations_.end();
     const Tool type=selected?it->type:currentTool_;
@@ -917,7 +935,7 @@ void Application::SyncColorDot(){
     colorDot_->Rgb(selected?it->style.color:toolStyles_[static_cast<size_t>(type)].color);
     colorDot_->Enabled(colorable&&!busy_);
     colorDot_->ToolTip(colorable?L"颜色：点击展开色板，立即应用到当前工具或选中的批注":L"颜色：先选择高亮、形状、手绘等工具，或选中一个批注");
-    if(!colorable&&colorPalette_->Visible()){colorPalette_->Visible(false);colorDot_->Open(false);}
+    if(!colorable)ShowColorPalette(false);
 }
 void Application::ShowStatusToast(){
     if(!status_||!toasts_[0].layer||!toasts_[1].layer)return;

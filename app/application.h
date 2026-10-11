@@ -60,6 +60,7 @@ private:
     void WakeViewBar();
     void PollViewBar();
     void SyncColorDot();
+    void ShowColorPalette(bool open);
     void QuickColor(uint32_t rgb);
     void ShowStatusToast();
     void HideStatusToast(bool immediate);
@@ -465,7 +466,9 @@ private:
     ui::DockLayer* dockLayer_{};       // 工具坞所在穿透层（决定停靠边，拖动时平移绘制）
     ui::DockGrip* dockGrip_{};
     std::vector<ui::DockSeparator*> dockSeparators_;
-    lumen::StackPanel *colorPalette_{},*rightLayer_{},*topLayer_{};
+    lumen::StackPanel *rightLayer_{},*topLayer_{};
+    lumen::StackPanel *colorPalettes_[2]{},*dockGroup_{};   // 色板：[0] 在坞前（停右 / 底），[1] 在坞后（停左 / 顶）
+    bool colorOpen_{};
     ui::ColorDot* colorDot_{};
     int dockSide_{0};                  // 0 左 1 右 2 顶 3 底
     ui::FadeColumn* viewLayer_{};      // 底部视图条外层：闲置时淡到 35%

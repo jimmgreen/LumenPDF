@@ -140,7 +140,7 @@ void Application::Select(int p,int id){
 }
 // 工具坞颜色快捷点：等同于在属性卡点色块后“应用修改 / 设为新建属性”，其它属性保持属性卡中的当前值。
 void Application::QuickColor(uint32_t rgb){
-    colorPalette_->Visible(false);colorDot_->Open(false);
+    ShowColorPalette(false);
     if(busy_||textEditor_.Active())return;
     auto it=std::find_if(annotations_.begin(),annotations_.end(),[this](const auto& a){return a.id==annotation_;});
     const bool selected=annotation_>=0&&it!=annotations_.end();

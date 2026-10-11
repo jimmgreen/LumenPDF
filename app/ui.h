@@ -181,9 +181,10 @@ protected:
 private:
     bool vertical_;
 };
-// 悬浮卡片统一外观：深色半透明底 + 细描边，叠在白色页面上也有清楚的边界。
+// 悬浮卡片统一外观：深色不透明底 + 细描边，叠在白色页面上也有清楚的边界。
+// 不用半透明：LUMEN 没有逐卡片背景模糊，半透明底会把页面白边透成一道亮条（效果稿的 glass 依赖 backdrop-filter）。
 template<class P> P& Floating(P& panel,float radius=14){
-    panel.Card(lumen::Color::Hex(0x1f1f1f,.96f),lumen::Color::Hex(0x3a3a3a),radius);
+    panel.Card(lumen::Color::Hex(0x1f1f1f),lumen::Color::Hex(0x3a3a3a),radius);
     return panel;
 }
 // 左侧模式栏条目：图标在上、文字在下；选中项用蓝色胶囊衬底，与顶部标签（卡片式）和侧栏分段控件（白色滑块）形态区分。
