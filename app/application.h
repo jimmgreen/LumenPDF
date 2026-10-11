@@ -61,6 +61,9 @@ private:
     void PollViewBar();
     void SyncColorDot();
     void ShowColorPalette(bool open);
+    void CheckPaletteFocus();
+    void QuietTips(lumen::Control& root);
+    void RestoreTips();
     void QuickColor(uint32_t rgb);
     void ShowStatusToast();
     void HideStatusToast(bool immediate);
@@ -469,6 +472,9 @@ private:
     lumen::StackPanel *rightLayer_{},*topLayer_{};
     lumen::StackPanel *colorPalettes_[2]{},*dockGroup_{};   // 色板：[0] 在坞前（停右 / 底），[1] 在坞后（停左 / 顶）
     bool colorOpen_{};
+    std::vector<lumen::Connection> paletteFocus_;
+    std::vector<std::pair<lumen::Control*,std::wstring>> quietTips_;   // 暂时清掉的提示（控件, 原文字）
+    long quietTipsAt_[2]{};
     ui::ColorDot* colorDot_{};
     int dockSide_{0};                  // 0 左 1 右 2 顶 3 底
     ui::FadeColumn* viewLayer_{};      // 底部视图条外层：闲置时淡到 35%

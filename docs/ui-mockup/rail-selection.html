@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>LumenPDF · 左侧模式栏选中色 · 效果稿</title>
+<style>
+:root{--bg0:#000;--bg1:#0e0e0e;--bg2:#151515;--canvas:#1b1b1b;--line:#1f1f1f;--txt:#e9e9e9;--txt2:#9a9a9a;--txt3:#6c6c6c}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;color:var(--txt);font:13px/1.45 "Microsoft YaHei UI","PingFang SC","Segoe UI",system-ui,sans-serif;user-select:none}
+body{display:flex;flex-direction:column}
+header.bar{display:flex;align-items:center;gap:14px;padding:12px 18px;background:#0a0a0a;border-bottom:1px solid #222;flex-wrap:wrap}
+header.bar h1{font-size:14px;font-weight:600;margin-right:6px}
+.opts{display:flex;gap:6px;flex-wrap:wrap}
+.opt{background:#161616;border:1px solid #2a2a2a;color:#cfcfcf;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
+.opt:hover{border-color:#444}
+.opt.on{background:#f2f2f2;color:#000;border-color:#f2f2f2;font-weight:600}
+.cmp{margin-left:auto;display:flex;gap:6px}
+.note{padding:10px 18px;color:var(--txt2);background:#070707;border-bottom:1px solid #1a1a1a;min-height:40px}
+.note b{color:#fff}
+main{flex:1;display:flex;gap:18px;padding:18px;overflow:auto;background:#050505}
+.frame{flex:1;min-width:560px;display:flex;flex-direction:column;border:1px solid #222;border-radius:10px;overflow:hidden;background:var(--bg0)}
+.frame .cap{padding:6px 12px;font-size:12px;color:var(--txt2);background:#0b0b0b;border-bottom:1px solid #1d1d1d}
+.title{height:40px;display:flex;align-items:center;gap:10px;padding:0 14px;background:#000}
+.title .tab{background:#151515;border-radius:8px 8px 0 0;height:32px;align-self:flex-end;padding:0 14px;display:flex;align-items:center;gap:22px;font-weight:600;font-size:12.5px}
+.title .tab span{color:#888;font-weight:400}
+.top{height:50px;background:var(--bg2);display:flex;align-items:center;padding:0 18px;font-weight:700;font-size:14px}
+.top .sp{flex:1}
+.top .save{background:#fff;color:#000;border-radius:7px;padding:6px 12px;font-size:12px;font-weight:600}
+.body{flex:1;display:flex;min-height:470px;background:var(--bg2)}
+/* 模式栏 */
+.rail{width:72px;flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0;background:var(--bg2);position:relative}
+.rm{width:64px;height:60px;display:flex;flex-direction:column;align-items:center;cursor:pointer;position:relative;border-radius:10px}
+.rm .pill{margin-top:4px;width:48px;height:30px;border-radius:15px;display:flex;align-items:center;justify-content:center;transition:background .15s,box-shadow .15s}
+.rm svg{width:18px;height:18px;stroke:#9c9c9c;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;transition:stroke .15s}
+.rm .lb{margin-top:3px;font-size:12px;color:#8e8e8e;transition:color .15s}
+.rm:hover .pill{background:rgba(255,255,255,.08)}
+.rm:hover svg{stroke:#e8e8e8}.rm:hover .lb{color:#dedede}
+.rm.on .lb{color:#fff;font-weight:700}
+.rm .bar{position:absolute;left:-4px;top:12px;width:3px;height:22px;border-radius:2px;background:transparent;transition:background .15s}
+/* 侧栏 */
+.side{width:230px;flex:none;background:#111;padding:8px 8px 0;border-radius:10px 0 0 0;display:flex;flex-direction:column;gap:12px}
+.seg{display:flex;background:#1c1c1c;border:1px solid #2a2a2a;border-radius:10px;padding:3px}
+.seg div{flex:1;text-align:center;padding:5px 0;font-size:12px;color:#aaa;border-radius:7px}
+.seg div.on{background:#fff;color:#000;font-weight:600}
+.thumb{align-self:center;width:110px;height:140px;background:#fff;border-radius:2px;position:relative}
+.thumb.sel{outline:3px solid #fff;outline-offset:3px}
+.thumb i{position:absolute;left:12px;right:30px;height:3px;background:#ccc;top:14px}
+.thumb i+i{top:22px}.thumb i+i+i{top:30px;right:50px}
+.num{align-self:center;background:#eee;color:#000;border-radius:9px;padding:0 10px;font-size:11px;margin-top:-6px}
+/* 画布 */
+.canvas{flex:1;background:var(--canvas);position:relative;overflow:hidden}
+.page{position:absolute;left:120px;top:16px;width:330px;height:420px;background:#fff;color:#111;padding:40px 46px;font:13px/1.9 Arial,sans-serif}
+.dock{position:absolute;left:16px;top:50%;transform:translateY(-50%);background:#1f1f1f;border:1px solid #3a3a3a;border-radius:14px;padding:6px 5px;display:flex;flex-direction:column;gap:3px;align-items:center}
+.dock .b{width:36px;height:36px;border-radius:8px;display:flex;align-items:center;justify-content:center}
+.dock .b svg{width:16px;height:16px;stroke:#aaa;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.dock .b.on{background:#fff}.dock .b.on svg{stroke:#000}
+.dock hr{width:22px;border:0;border-top:1px solid #3a3a3a;margin:3px 0}
+.dock .dot{width:18px;height:18px;border-radius:50%;background:#36a56d;box-shadow:0 0 0 2px #1f1f1f,0 0 0 3.5px #ddd;margin:8px 0}
+.vbar{position:absolute;left:50%;transform:translateX(-50%);bottom:12px;background:#1f1f1f;border:1px solid #3a3a3a;border-radius:14px;padding:5px 8px;display:flex;gap:6px;align-items:center;font-size:12px;color:#bbb}
+.vbar .b{width:30px;height:28px;border-radius:7px;display:flex;align-items:center;justify-content:center}
+.vbar .b.on{background:#000}
+.vbar .pg{background:#000;border-radius:6px;padding:3px 14px}
+
+/* ===== 方案 ===== */
+/* A 现状：蓝色胶囊 */
+.vA .rm.on .pill{background:rgba(47,111,228,.30)}
+.vA .rm.on svg{stroke:#bcd2ff}
+/* B 中性灰胶囊：与 hover 同色系，只加深 */
+.vB .rm.on .pill{background:rgba(255,255,255,.14)}
+.vB .rm.on svg{stroke:#fff}
+/* C 白色胶囊 + 黑图标：与工具坞选中、侧栏分段一致 */
+.vC .rm.on .pill{background:#f2f2f2}
+.vC .rm.on svg{stroke:#000}
+/* D 灰胶囊 + 左侧白色指示条 */
+.vD .rm.on .pill{background:rgba(255,255,255,.10)}
+.vD .rm.on svg{stroke:#fff}
+.vD .rm.on .bar{background:#f2f2f2}
+/* E 描边胶囊：细白描边，内部透明 */
+.vE .rm.on .pill{box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.55);background:rgba(255,255,255,.04)}
+.vE .rm.on svg{stroke:#fff}
+/* F 无衬底：只用白色图标 + 粗体文字 + 下方小圆点 */
+.vF .rm.on svg{stroke:#fff}
+.vF .rm.on .pill::after{content:"";position:absolute;top:36px;width:4px;height:4px;border-radius:2px;background:#fff;display:none}
+.vF .rm.on .lb::after{content:"";display:block;margin:2px auto 0;width:16px;height:2px;border-radius:1px;background:#fff}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>左侧模式栏 · 选中样式</h1>
+  <div class="opts" id="opts"></div>
+  <div class="cmp"><button class="opt" id="cmpBtn">并排对比：关</button></div>
+</header>
+<div class="note" id="note"></div>
+<main id="main"></main>
+
+<template id="tpl">
+  <div class="frame">
+    <div class="cap"></div>
+    <div class="title"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#bbb" stroke-width="1.7"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg><div class="tab">links.pdf <span>✕</span></div><span style="color:#888;font-size:18px">＋</span></div>
+    <div class="top">links.pdf<div class="sp"></div><div class="save">另存为</div></div>
+    <div class="body">
+      <nav class="rail">
+        <div class="rm" data-m="0"><div class="bar"></div><div class="pill"><svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg></div><div class="lb">阅读</div></div>
+        <div class="rm on" data-m="1"><div class="bar"></div><div class="pill"><svg viewBox="0 0 24 24"><path d="M15.5 4.5l4 4L9 19H5v-4z"/><path d="M13.5 6.5l4 4"/></svg></div><div class="lb">批注</div></div>
+        <div class="rm" data-m="2"><div class="bar"></div><div class="pill"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16M4 12h16"/></svg></div><div class="lb">页面</div></div>
+        <div class="rm" data-m="3"><div class="bar"></div><div class="pill"><svg viewBox="0 0 24 24"><path d="M7 4v4a5 5 0 0 0 5 5 5 5 0 0 0 5-5V4"/><path d="M12 13v7"/><path d="M9 17l3 3 3-3"/></svg></div><div class="lb">合并</div></div>
+      </nav>
+      <aside class="side">
+        <div class="seg"><div class="on">缩略图</div><div>目录</div><div>批注</div><div>搜索</div></div>
+        <div class="thumb sel"><i></i><i></i><i></i></div><div class="num">1</div>
+        <div class="thumb" style="height:110px;margin-top:6px"></div>
+      </aside>
+      <section class="canvas">
+        <div class="page">Links fixture first line<br>Second line of selectable text<br>Go to page three<br>Visit example site</div>
+        <div class="dock">
+          <div class="b"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></svg></div>
+          <div class="b"><svg viewBox="0 0 24 24"><path d="M8 13V6a1.5 1.5 0 0 1 3 0v5M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a5 5 0 0 1-4-2l-3-4a1.5 1.5 0 0 1 2.3-2L8 14"/></svg></div>
+          <hr>
+          <div class="b"><svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13"/></svg></div>
+          <div class="b on"><svg viewBox="0 0 24 24"><path d="M14 4l6 6-8 8H6v-6z"/><path d="M4 21h16"/></svg></div>
+          <div class="b"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1"/></svg></div>
+          <hr>
+          <div class="dot"></div>
+        </div>
+        <div class="vbar"><div class="b"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#aaa" stroke-width="1.8"><rect x="6" y="3" width="12" height="18" rx="1"/></svg></div><div class="b on"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8"><rect x="3" y="4" width="8" height="16" rx="1"/><rect x="13" y="4" width="8" height="16" rx="1"/></svg></div>— &nbsp;54% &nbsp;＋ <span class="pg">1</span> / 3</div>
+      </section>
+    </div>
+  </div>
+</template>
+
+<script>
+const V=[
+ {k:'A',name:'A 现状 · 蓝色胶囊',note:'<b>现状</b>：整个界面只有这里是蓝色（工具坞选中是白底黑图标、侧栏分段是白色滑块、视图条选中是黑底），所以显得突兀。'},
+ {k:'B',name:'B 中性灰胶囊',note:'<b>中性灰胶囊</b>：衬底改为白色 14% 透明，图标纯白。和悬停态是同一色系、只更深一档，完全单色，最安静。'},
+ {k:'C',name:'C 白色胶囊',note:'<b>白色胶囊 + 黑图标</b>：与工具坞选中工具、侧栏分段控件的选中样式统一；但白色块数量多（模式栏 + 分段 + 坞），视觉重心偏左。'},
+ {k:'D',name:'D 灰胶囊 + 指示条',note:'<b>灰胶囊 + 左侧白色指示条</b>：类似 VS Code / Windows 11 导航栏，指示条一眼能看出当前模式，衬底很淡。'},
+ {k:'E',name:'E 描边胶囊',note:'<b>描边胶囊</b>：细白描边、内部几乎透明，形态与侧栏分段（实心白）和坞（实心白）都能区分。'},
+ {k:'F',name:'F 无衬底 · 下划线',note:'<b>无衬底</b>：只把图标和文字提亮为纯白并加粗，文字下方一条短白线；最轻，但选中与未选中的对比最弱。'},
+];
+let cur='B',cmp=false;
+{const h=location.hash.slice(1);if(h){cur=h[0]||'B';cmp=h.includes('+');}}
+const opts=document.getElementById('opts'),main=document.getElementById('main'),note=document.getElementById('note'),tpl=document.getElementById('tpl');
+V.forEach(v=>{const b=document.createElement('button');b.className='opt';b.textContent=v.name;b.dataset.k=v.k;b.onclick=()=>{cur=v.k;render();};opts.appendChild(b);});
+document.getElementById('cmpBtn').onclick=()=>{cmp=!cmp;render();};
+function frame(k){
+  const f=tpl.content.firstElementChild.cloneNode(true);f.classList.add('v'+k);
+  f.querySelector('.cap').textContent=V.find(v=>v.k===k).name;
+  f.querySelectorAll('.rm').forEach(r=>r.onclick=()=>{f.querySelectorAll('.rm').forEach(x=>x.classList.toggle('on',x===r));});
+  return f;
+}
+function render(){
+  [...opts.children].forEach(b=>b.classList.toggle('on',b.dataset.k===cur));
+  document.getElementById('cmpBtn').textContent='并排对比：'+(cmp?'开（现状 vs 当前方案）':'关');
+  document.getElementById('cmpBtn').classList.toggle('on',cmp);
+  note.innerHTML=V.find(v=>v.k===cur).note+'　<span style="color:#666">（点击模式栏条目可切换选中项；悬停可看 hover 态）</span>';
+  main.innerHTML='';
+  if(cmp&&cur!=='A')main.appendChild(frame('A'));
+  main.appendChild(frame(cur));
+}
+render();
+</script>
+</body>
+</html>

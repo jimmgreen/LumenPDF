@@ -217,6 +217,7 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
         if(canvas_&&(msg==WM_KILLFOCUS||(msg==WM_ACTIVATE&&LOWORD(w)==WA_INACTIVE)))canvas_->SpaceHeld(false);
     });
     window_.BindShortcut(L"Escape",[this]{
+        if(colorOpen_&&!window_.DialogActive()&&!window_.PopupActive()){ShowColorPalette(false);return;}
         if(presenting_&&!window_.DialogActive()&&!window_.PopupActive()){Present(false);return;}
         if(aloud_.active&&!window_.DialogActive()&&!window_.PopupActive()){StopReading();return;}
         if(!window_.DialogActive()&&!window_.PopupActive()){if(fullScreen_){FullScreen();return;}if(readingMode_){ReadingMode();return;}if(autoScroll_){autoScroll_=false;status_->Text(L"已停止自动滚动");return;}}
@@ -622,6 +623,7 @@ void Application::Build(){
         for(uint32_t rgb:ui::AnnotationColors){
             auto& swatch=card.Add<ui::ColorSwatch>(rgb);
             swatch.ToolTip(L"设为此颜色").AccessibleName(L"快捷颜色");swatch.OnClick([this,rgb]{QuickColor(rgb);});
+            paletteFocus_.push_back(swatch.BindFocused([this](bool on){if(!on)window_.SetTimeout(.01f,[this]{CheckPaletteFocus();});}));
         }
         return &card;
     };
@@ -631,7 +633,7 @@ void Application::Build(){
     dockGrip_=&dock_->Add<ui::DockGrip>();dockGrip_->ToolTip(L"拖动可吸附到左 / 右 / 顶部 / 底部");dockGrip_->AccessibleName(L"移动工具坞");
     dockGrip_->drag_start=[this](lumen::Point at){ShowColorPalette(false);dockLayer_->BeginDrag(at);};
     dockGrip_->drag_move=[this](lumen::Point at){dockLayer_->DragTo(at);};
-    dockGrip_->drag_end=[this](lumen::Point at){const int side=dockLayer_->SideAt(at);dockLayer_->EndDrag();SetDockSide(side,true);};
+    dockGrip_->drag_end=[this](lumen::Point at){const int side=dockLayer_->SideAt(at);dockLayer_->EndDrag();SetDockSide(side,true);QuietTips(*dockGroup_);};
     dockGrip_->drag_cancel=[this]{dockLayer_->EndDrag();};
     selectButton_=&DockBtn(*dock_,ui::Cursor,L"选择  ·  V",[this]{if(canvas_->ZoomBoxActive())canvas_->ZoomBox(false);SetHand(false);if(mode_==1)ChooseTool(Tool::Select);SyncDock();canvas_->Focus();});
     selectButton_->AccessibleName(L"选择");
@@ -666,6 +668,8 @@ void Application::Build(){
     colorDot_=&annotationDock.Add<ui::ColorDot>();
     colorDot_->ToolTip(L"颜色：点击展开色板，立即应用到当前工具或选中的批注").AccessibleName(L"批注颜色");
     colorDot_->OnClick([this]{ShowColorPalette(!colorOpen_);});
+    // 点色板以外的地方（焦点离开颜色点与色块）收起色板；Esc 也收起（见 Escape 快捷键）。
+    paletteFocus_.push_back(colorDot_->BindFocused([this](bool on){if(!on)window_.SetTimeout(.01f,[this]{CheckPaletteFocus();});}));
     // 顶部居中：页面模式的页面操作卡；页内编辑文字时的“完成 / 取消”卡。
     auto& pageCard=ui::Floating(topLayer.Add<Row>());pageCard.Padding(8,5);pageCard.Spacing(4);pageCard.AlignCross(CrossAlign::Center);pageTools_=&pageCard;
     Btn(*pageTools_,L"更多页面工具",[this]{PageToolsMenu();}).Glyph(icon::kMore);
@@ -907,6 +911,10 @@ void Application::WakeViewBar(){
     viewLayer_->FadeTo(1,14);
 }
 void Application::PollViewBar(){
+    if(!quietTips_.empty()){
+        POINT pt{};
+        if(!GetCursorPos(&pt)||std::abs(pt.x-quietTipsAt_[0])+std::abs(pt.y-quietTipsAt_[1])>6)RestoreTips();
+    }
     // 闲置淡出：指针在视图条附近、页码框有焦点时保持完全不透明；否则距上次活动约 1.8 秒后淡到 35%（仍可点击）。
     if(!viewLayer_||!viewGroup_||!viewGroup_->Visible())return;
     bool keep=pageBox_&&pageBox_->HasFocus();
@@ -925,6 +933,30 @@ void Application::ShowColorPalette(bool open){
     const bool before=dockSide_==ui::DockLayer::Right||dockSide_==ui::DockLayer::Bottom;
     colorPalettes_[0]->Visible(open&&before);colorPalettes_[1]->Visible(open&&!before);
     colorDot_->Open(open);
+    if(open)QuietTips(*colorDot_);   // 展开时颜色点的提示不再盖住色板
+}
+void Application::CheckPaletteFocus(){
+    if(!colorOpen_)return;
+    const lumen::Control* focused=window_.Focused();
+    if(focused&&focused==colorDot_)return;
+    for(auto* card:colorPalettes_)for(size_t i=0;i<card->ChildCount();++i)if(focused&&card->ChildAt(i)==focused)return;
+    ShowColorPalette(false);
+}
+// 暂时清掉 root 子树里的文字提示，指针移动超过几像素后恢复：拖放工具坞后指针正好停在某个按钮上、
+// 展开色板时指针停在颜色点上，此时弹出的提示属于“残留”，会盖住刚出现的内容。
+void Application::QuietTips(lumen::Control& root){
+    std::function<void(lumen::Control&)> walk=[&](lumen::Control& c){
+        if(!c.ToolTip().empty()&&std::none_of(quietTips_.begin(),quietTips_.end(),[&](const auto& q){return q.first==&c;})){
+            quietTips_.push_back({&c,c.ToolTip()});c.ToolTip(L"");
+        }
+        if(auto* panel=c.AsPanel())for(size_t i=0;i<panel->ChildCount();++i)if(auto* child=panel->ChildAt(i))walk(*child);
+    };
+    walk(root);
+    POINT pt{};if(GetCursorPos(&pt)){quietTipsAt_[0]=pt.x;quietTipsAt_[1]=pt.y;}
+}
+void Application::RestoreTips(){
+    for(auto& [control,text]:quietTips_)control->ToolTip(text);
+    quietTips_.clear();
 }
 void Application::SyncColorDot(){
     if(!colorDot_||!colorPalettes_[0])return;
@@ -934,7 +966,9 @@ void Application::SyncColorDot(){
     const bool colorable=type!=Tool::Select&&type!=Tool::Text&&type!=Tool::Image&&!(selected&&it->readOnly);
     colorDot_->Rgb(selected?it->style.color:toolStyles_[static_cast<size_t>(type)].color);
     colorDot_->Enabled(colorable&&!busy_);
-    colorDot_->ToolTip(colorable?L"颜色：点击展开色板，立即应用到当前工具或选中的批注":L"颜色：先选择高亮、形状、手绘等工具，或选中一个批注");
+    const wchar_t* tip=colorable?L"颜色：点击展开色板，立即应用到当前工具或选中的批注":L"颜色：先选择高亮、形状、手绘等工具，或选中一个批注";
+    auto quiet=std::find_if(quietTips_.begin(),quietTips_.end(),[this](const auto& q){return q.first==colorDot_;});
+    if(quiet!=quietTips_.end())quiet->second=tip;else colorDot_->ToolTip(tip);
     if(!colorable)ShowColorPalette(false);
 }
 void Application::ShowStatusToast(){

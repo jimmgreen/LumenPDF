@@ -187,7 +187,7 @@ template<class P> P& Floating(P& panel,float radius=14){
     panel.Card(lumen::Color::Hex(0x1f1f1f),lumen::Color::Hex(0x3a3a3a),radius);
     return panel;
 }
-// 左侧模式栏条目：图标在上、文字在下；选中项用蓝色胶囊衬底，与顶部标签（卡片式）和侧栏分段控件（白色滑块）形态区分。
+// 左侧模式栏条目：图标在上、文字在下；选中项用灰色胶囊 + 左缘指示条，与顶部标签（卡片式）和侧栏分段控件（白色滑块）形态区分。
 class RailButton final:public lumen::Button{
 public:
     explicit RailButton(std::wstring_view label):Button(label,lumen::ButtonKind::Subtle){}
@@ -199,9 +199,12 @@ protected:
         const bool enabled=Enabled();
         const float hover=enabled?glow_t_:0.0f;
         const lumen::Rect pill{absolute_.x+(absolute_.w-48)/2,absolute_.y+4,48,30};
-        if(active_)p.FillRoundedRect(pill,15,lumen::Color::Hex(0x2f6fe4,.30f));
-        else if(hover>.01f)p.FillRoundedRect(pill,15,lumen::Color::Hex(0xffffff,.08f*hover));
-        const uint32_t icon=!enabled?0x4a4a4a:active_?0xbcd2ff:hover>.5f?0xe8e8e8:0x9c9c9c;
+        // 选中：中性灰胶囊 + 模式栏左缘白色指示条（与界面其余部分一样只用黑白灰，不再用蓝色）。
+        if(active_){
+            p.FillRoundedRect(pill,15,lumen::Color::Hex(0xffffff,.10f));
+            p.FillRoundedRect({absolute_.x-4,pill.y+4,3,22},1.5f,lumen::Color::Hex(0xf2f2f2));
+        }else if(hover>.01f)p.FillRoundedRect(pill,15,lumen::Color::Hex(0xffffff,.08f*hover));
+        const uint32_t icon=!enabled?0x4a4a4a:active_?0xffffff:hover>.5f?0xe8e8e8:0x9c9c9c;
         p.DrawIcon(glyph_,pill,18,lumen::Color::Hex(icon));
         const uint32_t label=!enabled?0x4a4a4a:active_?0xffffff:hover>.5f?0xdedede:0x8e8e8e;
         p.DrawText(text_,{absolute_.x,absolute_.y+37,absolute_.w,18},active_?lumen::TextRole::CaptionStrong:lumen::TextRole::Caption,

@@ -37,10 +37,10 @@ ptrdiff_t EndingIndex(int ending){for(int i=0;i<3;++i)if(Endings[i]==ending)retu
 }
 void Application::BuildAnnotationProperties(){
     propLabel_=&properties_->Add<Label>(L"批注属性",TextRole::BodyStrong).MinSize({0,24});
-    propEmpty_=&properties_->Add<Column>();propEmpty_->Spacing(14);propEmpty_->Padding(0,28);propEmpty_->AlignCross(CrossAlign::Center);
+    propEmpty_=&properties_->Add<Column>();propEmpty_->Spacing(10);propEmpty_->Padding(0,12);propEmpty_->AlignCross(CrossAlign::Center);
     propEmpty_->Add<IconView>(ui::Cursor).Box(48).IconSize(24).Background(Color::Hex(0x202020)).CornerRadius(12);
     propEmpty_->Add<Label>(L"选中批注，精细调整",TextRole::BodyStrong).MinSize({0,24});
-    propEmpty_->Add<Label>(L"选择上方工具开始标记。\n颜色、线宽与透明度均可编辑。",TextRole::Caption).Wrap(true).Secondary(true).MinSize({208,52}).Alignment(Align::Center);
+    propEmpty_->Add<Label>(L"选择上方工具开始标记。\n颜色、线宽与透明度均可编辑。",TextRole::Caption).Wrap(true).Secondary(true).MinSize({208,40}).Alignment(Align::Center);
     propEditor_=&properties_->Add<Column>();propEditor_->Spacing(12);propEditor_->Visible(false);
     propHint_=&propEditor_->Add<Label>(L"",TextRole::Caption).Wrap(true).Secondary(true).MinSize({0,48});
     contentGroup_=&Group(*propEditor_,L"便签内容");
