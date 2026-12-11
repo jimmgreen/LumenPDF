@@ -615,6 +615,7 @@ void Application::Build(){
     // v3：画布外包一层 ZStack，悬浮工具坞 / 搜索卡 / 属性卡 / 视图条叠在画布上。悬浮层都是穿透容器，空白处的点击和滚轮仍落到画布。
     auto& stage=primaryPane_->Add<ZStack>();stage.Grow();stage.Clip(true);
     canvas_=&stage.Add<PdfCanvas>();canvas_->Grow();
+    canvas_->grid_top=[this]()->float{if(!pageTools_||!pageTools_->Visible())return 0;const auto& t=pageTools_->AbsoluteBounds();const auto& c=canvas_->AbsoluteBounds();return t.h>0?t.y+t.h-c.y:0;};
     canvas_->HandTool(true);   // 阅读默认抓手：拖动平移、原地单击仍跳链接 / 填表单；V 换选择
     auto& overlay=stage.Add<ui::PassStack>();overlay.Grow();tools_=&overlay;
     // 顶部居中卡片层与右上卡片层先于工具坞创建：坞（及展开的色板）绘制在卡片之上，不会被属性卡遮住。
@@ -1038,6 +1039,8 @@ void Application::Mode(int mode){
     readPane_->Visible(reading);welcomePane_->Visible(mode!=3&&!reading&&!opening_);openingPane_->Visible(mode!=3&&!reading&&opening_);mergePane_->Visible(mode==3);tools_->Visible(reading);
     readerTools_->Visible(mode==0);annotationTools_->Visible(mode==1);pageTools_->Visible(mode==2);dock_->Visible(mode!=2);viewGroup_->Visible(reading);homeButton_->Kind(home_&&mode!=3?ButtonKind::Standard:ButtonKind::Subtle);
     propViewport_->Visible(mode==1&&!settings_.propsHidden);if(previous!=mode){canvas_->Display(mode==2?PdfCanvas::View::Pages:PdfCanvas::View::Reading);if(loaded_)canvas_->GoTo(page_);}
+    // 页面工具卡刚显示时尚未排版，下一帧按其实际高度重排网格首行。
+    if(mode==2&&previous!=mode)window_.SetTimeout(.05f,[this]{if(mode_==2&&canvas_)canvas_->RefreshLayout();});
     if(mode!=1)ChooseTool(Tool::Select);else if(previous!=mode)ChooseTool(currentTool_);
     // 回到阅读（从批注 / 页面 / 合并）时恢复默认抓手；在阅读里按 V 选过的保持到下次切换。
     if(mode==0&&previous!=0&&canvas_&&!canvas_->HandTool()&&!textEditor_.Active()&&!redacting_){canvas_->HandTool(true);SyncDock();}

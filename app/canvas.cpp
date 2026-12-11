@@ -102,7 +102,7 @@ void PdfCanvas::LayoutPages(){
     if(view_==View::Reading&&spread_){LayoutSpread();return;}
     const int n=static_cast<int>(pages_.size());const bool grid=Grid();
     const int columns=view_==View::Pages?std::max(1,static_cast<int>(absolute_.w/(220*grid_zoom_))):1;
-    const float cell=(absolute_.w-24)/columns;float y=view_==View::Reading?PadTop():16.0f,rowHeight=0;
+    const float cell=(absolute_.w-24)/columns;float y=view_==View::Reading?PadTop():16.0f+(grid&&grid_top?std::max(0.0f,grid_top()):0.0f),rowHeight=0;
     // 网格按显示顺序排布：拖动中 order_ 为预览顺序，layout_ 仍按原页码索引，便于位置缓动与瓦片复用。
     std::vector<int> order=grid?order_:std::vector<int>{};
     if(static_cast<int>(order.size())!=n){order.resize(n);std::iota(order.begin(),order.end(),0);}

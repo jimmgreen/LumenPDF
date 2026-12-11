@@ -209,6 +209,9 @@ public:
     bool HandTool()const noexcept{return hand_tool_;}
     void SpaceHeld(bool down){if(space_held_!=down){space_held_=down;Invalidate();}}
     bool Panning()const noexcept{return panning_;}
+    // 页面网格顶部让位：返回浮在画布上方的玻璃卡（页面工具 / 合并预览条）占去的高度，首行缩略图从其下方开始排。
+    std::function<float()> grid_top;
+    void RefreshLayout(){LayoutPages();Invalidate();}
 protected:
     lg::Size Measure(lg::Size available,const lg::Theme&) override;
     void Arrange(const lg::Rect&) override;
