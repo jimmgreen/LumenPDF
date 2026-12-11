@@ -67,6 +67,24 @@ int wmain(int argc,wchar_t** argv){
         Require(HitAnnotation(box,{120,190},3),"filled rectangle is not selectable in its interior");
         auto hollow=box;hollow.style.filled=false;
         Require(!HitAnnotation(hollow,{120,190},3)&&HitAnnotation(hollow,{66,190},3),"empty rectangle must hit its outline, not empty space");
+        {
+            // #4 云线：矩形 / 椭圆的 /BE 云线往返；设计框不随云朵外扩；可关闭。用独立文档，不影响后续计数。
+            Document clouds;clouds.Open(textPdf);
+            auto cloudy=DefaultAnnotationStyle(Tool::Rectangle);cloudy.lineWidth=1.5f;cloudy.cloudy=true;
+            clouds.AddAnnotation(0,Tool::Rectangle,{300,400,120,60},L"",{},{},12,1,cloudy);
+            auto c=clouds.Annotations(0).back();
+            Require(c.style.cloudy&&!c.style.dashed,"cloudy rectangle border effect did not round-trip");
+            Require(Near(c.bounds.x,300,2)&&Near(c.bounds.w,120,3)&&Near(c.bounds.h,60,3),"cloudy rectangle design box grew with its scallops");
+            c.style.cloudy=false;clouds.UpdateAnnotation(0,c);
+            const auto plain=clouds.Annotations(0).back();
+            Require(!plain.style.cloudy&&Near(plain.bounds.w,c.bounds.w,1),"cloud border could not be turned off cleanly");
+            auto ellipse=DefaultAnnotationStyle(Tool::Ellipse);ellipse.cloudy=true;
+            clouds.AddAnnotation(0,Tool::Ellipse,{300,500,90,50},L"",{},{},12,1,ellipse);
+            Require(clouds.Annotations(0).back().style.cloudy,"cloudy ellipse did not round-trip");
+            auto line=DefaultAnnotationStyle(Tool::Line);line.cloudy=true;
+            clouds.AddAnnotation(0,Tool::Line,{300,600,90,10},L"",{},{{300,600},{390,610}},12,1,line);
+            Require(!clouds.Annotations(0).back().style.cloudy,"cloud style leaked onto a line");
+        }
         auto arrow=DefaultAnnotationStyle(Tool::Arrow);arrow.color=0x2864dc;arrow.lineWidth=2;arrow.endEnding=5;
         doc.AddAnnotation(0,Tool::Arrow,{65,290,195,80},L"",{},{{65,370},{260,290}},12,1,arrow);
         auto line=doc.Annotations(0).back();

@@ -1,6 +1,6 @@
 #include "app/canvas.h"
 #include "core/annotation_geometry.h"
-#include <lumen/App.h>
+#include <lg/Window.h>
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -37,13 +37,13 @@ static void Run(){
     Check(canvas.scroll_==0,"scroll beyond top");
     // 手型工具：拖动跟手平移（不走动画），松开不留文字选择；中键拖动同样平移；Enter 下一屏（Acrobat）。
     canvas.HandTool(true);
-    Check(canvas.CursorAt({400,300})==lumen::CursorShape::Hand,"hand tool must show the hand cursor");
+    Check(canvas.CursorAt({400,300})==lg::CursorShape::Hand,"hand tool must show the hand cursor");
     canvas.OnMouseDown({400,500},1);canvas.OnMouseMove({400,200},1);
-    Check(std::abs(canvas.scroll_-300)<.1f&&canvas.CursorAt({400,200})==lumen::CursorShape::SizeAll,"hand drag must scroll with the pointer");
+    Check(std::abs(canvas.scroll_-300)<.1f&&canvas.CursorAt({400,200})==lg::CursorShape::SizeAll,"hand drag must scroll with the pointer");
     canvas.OnMouseUp({400,200},0);
     Check(!canvas.panning_&&!canvas.HasTextSelection(),"hand drag left a selection or capture");
     canvas.HandTool(false);
-    Check(canvas.CursorAt({400,300})!=lumen::CursorShape::Hand,"hand cursor must end with the hand tool");
+    Check(canvas.CursorAt({400,300})!=lg::CursorShape::Hand,"hand cursor must end with the hand tool");
     canvas.OnMouseDown({400,200},MK_MBUTTON);canvas.OnMouseMove({400,400},MK_MBUTTON);canvas.OnMouseUp({400,400},0);
     Check(std::abs(canvas.scroll_-100)<.1f&&!canvas.panning_,"middle-button drag must pan");
     canvas.GoTo(0);canvas.OnKey(VK_RETURN);
@@ -72,7 +72,7 @@ static void Run(){
     Annotation a;a.id=9;a.type=Tool::Text;a.bounds={100,100,180,50};
     canvas.Selection(0,{a},9);
     auto r=canvas.ScreenRect(0,a.bounds).Inset(-6,-6);
-    const lumen::Point handles[]={{r.x,r.y},{r.x+r.w/2,r.y},{r.Right(),r.y},
+    const lg::Point handles[]={{r.x,r.y},{r.x+r.w/2,r.y},{r.Right(),r.y},
         {r.x,r.y+r.h/2},{r.Right(),r.y+r.h/2},{r.x,r.Bottom()},{r.x+r.w/2,r.Bottom()},{r.Right(),r.Bottom()}};
     for(int i=0;i<8;++i)Check(canvas.HandleAt(a,handles[i])==i,"eight text handles missing");
     canvas.OnMouseDown(handles[0],1);
@@ -116,7 +116,7 @@ static void Run(){
 
     // The six restored tools share selection, move/resize, cancellation and deletion.
     canvas.DocumentPages({{595,842,0,0}},4);canvas.Arrange({0,0,900,700});canvas.GoTo(0);canvas.EditingTool(Tool::Select);
-    auto screen=[&](Point p){auto r=canvas.ScreenRect(0,{p.x,p.y,0,0});return lumen::Point{r.x,r.y};};
+    auto screen=[&](Point p){auto r=canvas.ScreenRect(0,{p.x,p.y,0,0});return lg::Point{r.x,r.y};};
     Annotation shape;shape.id=20;shape.type=Tool::Rectangle;shape.bounds={100,100,150,70};
     canvas.Selection(0,{shape},-1);
     canvas.OnMouseDown(screen({175,135}),1);Check(!canvas.moving_,"empty rectangle captured its interior");canvas.OnMouseUp(screen({175,135}),0);
@@ -162,14 +162,14 @@ static void Run(){
     auto isClose=[](float a,float b){return std::abs(a-b)<.12f;};
     for(int i=0;i<8;++i){
         canvas.Selection(0,{text},text.id);const auto frame=canvas.ScreenRect(0,text.bounds).Inset(-6,-6);
-        const lumen::Point grips[]={{frame.x,frame.y},{frame.x+frame.w/2,frame.y},{frame.Right(),frame.y},
+        const lg::Point grips[]={{frame.x,frame.y},{frame.x+frame.w/2,frame.y},{frame.Right(),frame.y},
             {frame.x,frame.y+frame.h/2},{frame.Right(),frame.y+frame.h/2},{frame.x,frame.Bottom()},{frame.x+frame.w/2,frame.Bottom()},{frame.Right(),frame.Bottom()}};
         const bool left=i==0||i==3||i==5,top=i<=2,vertical=i==1||i==6,horizontal=i==3||i==4;
-        auto expectedCursor=vertical?lumen::CursorShape::SizeNS:horizontal?lumen::CursorShape::SizeWE:(i==0||i==7)?lumen::CursorShape::SizeNWSE:lumen::CursorShape::SizeNESW;
+        auto expectedCursor=vertical?lg::CursorShape::SizeNS:horizontal?lg::CursorShape::SizeWE:(i==0||i==7)?lg::CursorShape::SizeNWSE:lg::CursorShape::SizeNESW;
         Check(canvas.CursorAt(grips[i])==expectedCursor,"native eight-way cursor is wrong");
-        if(vertical)Check(canvas.CursorAt(grips[i])==lumen::CursorShape::SizeNS,"vertical fallback cursor must not be horizontal");
+        if(vertical)Check(canvas.CursorAt(grips[i])==lg::CursorShape::SizeNS,"vertical fallback cursor must not be horizontal");
         const float scale=canvas.layout_[0].scale;
-        const lumen::Point to{grips[i].x+(vertical?0:left?-24:24)*scale,grips[i].y+(horizontal?0:top?-18:18)*scale};
+        const lg::Point to{grips[i].x+(vertical?0:left?-24:24)*scale,grips[i].y+(horizontal?0:top?-18:18)*scale};
         committed={};canvas.update_annotation=[&](int,Annotation value){committed=value;};
         canvas.OnMouseDown(grips[i],1);
         Check(canvas.CursorAt({-20,-20})==expectedCursor,"resize cursor changed while captured outside canvas");
@@ -182,7 +182,7 @@ static void Run(){
     }
     // Even very small old frames retain the unaffected dimension.
     text.bounds.w=16;text.bounds.h=12;canvas.Selection(0,{text},text.id);
-    auto tiny=canvas.ScreenRect(0,text.bounds).Inset(-6,-6);auto bottom=lumen::Point{tiny.x+tiny.w/2,tiny.Bottom()};
+    auto tiny=canvas.ScreenRect(0,text.bounds).Inset(-6,-6);auto bottom=lg::Point{tiny.x+tiny.w/2,tiny.Bottom()};
     canvas.OnMouseDown(bottom,1);canvas.OnMouseUp({bottom.x,bottom.y+40},0);
     Check(isClose(committed.bounds.w,16),"top/bottom handle widened a narrow legacy frame");
     text.bounds={140,240,180,75};canvas.Draft(text,0);
@@ -191,14 +191,14 @@ static void Run(){
     auto draftFrame=canvas.ScreenRect(0,text.bounds).Inset(-6,-6);bottom={draftFrame.x+draftFrame.w/2,draftFrame.Bottom()};
     canvas.OnMouseDown(bottom,1);canvas.OnMouseUp({bottom.x,bottom.y+35},0);
     Check(draftChanges==1&&draftResized&&canvas.draft_->bounds.h>text.bounds.h,"draft vertical resize not committed safely");
-    canvas.Draft(text,0);auto inner=canvas.ScreenRect(0,text.bounds);lumen::Point border{inner.x+inner.w*.25f,inner.y-6};
+    canvas.Draft(text,0);auto inner=canvas.ScreenRect(0,text.bounds);lg::Point border{inner.x+inner.w*.25f,inner.y-6};
     canvas.OnMouseDown(border,1);canvas.OnMouseUp({border.x+20,border.y+10},0);
     Check(draftChanges==2&&!draftResized&&!canvas.draft_->fixedTextBox,"moving draft incorrectly locked its height");
     canvas.Draft({});canvas.EditingTool(Tool::Text);canvas.Selection(0,{text},-1);
     int directEdits=0,newTexts=0,commits=0;Point caret{};
     canvas.create_annotation=[&](int,Tool,Rect,std::vector<Point>){++newTexts;};
     canvas.edit_text=[&](int page,int id,Point point){Check(page==0&&id==text.id,"wrong direct-edit target");++directEdits;caret=point;canvas.Draft(text,0);};
-    inner=canvas.ScreenRect(0,text.bounds);lumen::Point click{inner.x+10,inner.y+10};
+    inner=canvas.ScreenRect(0,text.bounds);lg::Point click{inner.x+10,inner.y+10};
     canvas.OnMouseDown(click,1);canvas.OnMouseUp(click,0);
     Check(directEdits==0&&newTexts==0,"single click must select existing text without editing or overlay creation");
     canvas.OnMouseDoubleClick(click);
@@ -271,7 +271,7 @@ static void Run(){
         sel.copy_selection=[&](PdfCanvas::TextSelection t){copies.push_back(t);};sel.text_selection=[&](int,Rect r){areas.push_back(r);};
         sel.selection_changed=[&](PdfCanvas::TextSelection){++changes;};
         sel.DocumentPages({{595,842,0,0}},9);sel.Arrange({0,0,900,700});sel.GoTo(0);sel.EditingTool(Tool::Select);
-        auto at=[&](Point p){auto r=sel.ScreenRect(0,{p.x,p.y,0,0});return lumen::Point{r.x,r.y};};
+        auto at=[&](Point p){auto r=sel.ScreenRect(0,{p.x,p.y,0,0});return lg::Point{r.x,r.y};};
         sel.OnMouseDown(at({80,100}),1);sel.OnMouseMove(at({300,140}),1);
         Check(!asks.empty()&&asks.back().page==0,"text drag must request flow highlight");
         sel.OnMouseUp(at({300,140}),0);
@@ -299,10 +299,10 @@ static void Run(){
         const size_t asked=linkAsks.size();lk.RequestVisible();Check(linkAsks.size()==asked,"links requested twice for the same page");
         Link innerLink;innerLink.bounds={70,118,190,20};innerLink.page=2;innerLink.targetY=372;
         lk.AcceptLinks(0,21,{innerLink});
-        auto at=[&](Point p){auto r=lk.ScreenRect(0,{p.x,p.y,0,0});return lumen::Point{r.x-lk.absolute_.x,r.y-lk.absolute_.y};};
+        auto at=[&](Point p){auto r=lk.ScreenRect(0,{p.x,p.y,0,0});return lg::Point{r.x-lk.absolute_.x,r.y-lk.absolute_.y};};
         lk.OnMouseMove(at({100,128}),0);
         Check(hovered&&hovered->page==2&&hovers==1,"link hover not reported");
-        Check(lk.CursorAt(at({100,128}))==lumen::CursorShape::Hand,"link cursor must be a hand");
+        Check(lk.CursorAt(at({100,128}))==lg::CursorShape::Hand,"link cursor must be a hand");
         lk.OnMouseMove(at({400,400}),0);Check(hovered==nullptr&&hovers==2,"leaving a link must clear the hover");
         lk.OnMouseDown(at({100,128}),1);lk.OnMouseUp(at({100,128}),0);
         Check(activated.size()==1&&activated[0].page==2,"link click not activated");
@@ -350,7 +350,7 @@ static void Run(){
     // 页面视图右键：先选中光标下的页面，再弹出菜单。
     {
         PdfCanvas pv(PdfCanvas::View::Pages);pv.request_tile=[](TileRequest){};int menuPage=-2;
-        pv.page_menu=[&](lumen::Point,int p){menuPage=p;};
+        pv.page_menu=[&](lg::Point,int p){menuPage=p;};
         pv.DocumentPages(std::vector<PageInfo>(6,{595,842,0,0}),51);pv.Arrange({0,0,900,700});
         const auto cell=pv.layout_[2].rect;
         Check(pv.ShowContextMenu({cell.x+cell.w/2,cell.y+cell.h/2}),"page menu handled");
@@ -365,7 +365,7 @@ static void Run(){
         pv.reorder_pages=[&](std::vector<int> order,std::vector<int> selected,int current){++calls;got=order;gotSelected=selected;gotCurrent=current;return accept;};
         pv.DocumentPages(std::vector<PageInfo>(8,{595,842,0,0}),71);pv.Arrange({0,0,900,700});
         Check(pv.grid_columns_==4&&pv.grid_rows_.size()==2,"grid columns and rows");
-        auto center=[&](int page,float fx=.5f){const auto r=pv.layout_[page].rect;return lumen::Point{r.x+r.w*fx,r.y+r.h*.5f};};
+        auto center=[&](int page,float fx=.5f){const auto r=pv.layout_[page].rect;return lg::Point{r.x+r.w*fx,r.y+r.h*.5f};};
         const auto first=pv.layout_[0].rect;
         PdfCanvas::Tile tile;tile.request.key={0,28,0,0,-1,71,false};pv.tiles_.emplace(tile.request.key,tile);
         pv.OnMouseDown(center(0),1);pv.OnMouseMove({center(0).x+2,center(0).y},1);
@@ -450,7 +450,7 @@ static void Run(){
     {
         PdfCanvas f;f.request_tile=[](TileRequest){};
         f.DocumentPages({{595,842,0,0}},50);f.Arrange({0,0,900,700});f.GoTo(0);f.EditingTool(Tool::Select);
-        auto at=[&](Point p){auto r=f.ScreenRect(0,{p.x,p.y,0,0});return lumen::Point{r.x,r.y};};
+        auto at=[&](Point p){auto r=f.ScreenRect(0,{p.x,p.y,0,0});return lg::Point{r.x,r.y};};
         FormField fill;fill.id=31;fill.page=0;fill.type=FieldType::Text;fill.name=L"name";fill.bounds={100,300,200,20};
         FormField locked=fill;locked.id=32;locked.readOnly=true;locked.bounds={100,340,200,20};
         FormField sig;sig.id=33;sig.page=0;sig.type=FieldType::Signature;sig.bounds={100,400,200,40};
@@ -483,7 +483,7 @@ static void Run(){
     {
         PdfCanvas g;g.request_tile=[](TileRequest){};
         g.DocumentPages({{595,842,0,0}},60);g.Arrange({0,0,900,700});g.GoTo(0);g.EditingTool(Tool::Select);
-        auto at=[&](Point p){auto r=g.ScreenRect(0,{p.x,p.y,0,0});return lumen::Point{r.x,r.y};};
+        auto at=[&](Point p){auto r=g.ScreenRect(0,{p.x,p.y,0,0});return lg::Point{r.x,r.y};};
         std::vector<std::pair<int,Rect>> added;std::vector<size_t> removed;int escapes=0,fields=0;
         g.redact_add=[&](int page,Rect r){added.push_back({page,r});};
         g.redact_remove=[&](size_t i){removed.push_back(i);};
@@ -526,13 +526,13 @@ static void RunFileInsert(){
     {
         PdfCanvas c;c.request_tile=[](TileRequest){};
         c.DocumentPages(std::vector<PageInfo>(5,{600,800,0,0}),31);c.Arrange({0,0,900,700});c.FitWidth();
-        const auto at=[&](float y,lumen::Rect* line=nullptr){return c.FileInsertPoint({450,y-c.scroll_},line);};
+        const auto at=[&](float y,lg::Rect* line=nullptr){return c.FileInsertPoint({450,y-c.scroll_},line);};
         const auto r1=c.layout_[1].rect;
         Check(c.FileInsertPoint({450,1})==0,"insert point: above the first page");
         Check(at(r1.y+r1.h*.25f)==1,"insert point: top half of page 2 inserts before it");
         Check(at(r1.y+r1.h*.75f)==2,"insert point: bottom half of page 2 inserts after it");
         Check(at(c.layout_[4].rect.Bottom()+500)==5,"insert point: below the last page appends");
-        lumen::Rect line;at(r1.y+r1.h*.25f,&line);
+        lg::Rect line;at(r1.y+r1.h*.25f,&line);
         Check(line.w>line.h&&line.y<r1.y&&line.Bottom()<=r1.y,"insert line: horizontal, in the gap above the page");
         c.scroll_=c.target_scroll_=r1.y;
         Check(c.FileInsertPoint({450,50})==1,"insert point honours the scroll offset");
@@ -541,7 +541,7 @@ static void RunFileInsert(){
         const auto p1=c.layout_[1].rect,p2=c.layout_[2].rect;const float mid=p1.y+p1.h*.5f-c.scroll_;
         Check(c.FileInsertPoint({c.layout_[0].rect.x+10,c.layout_[0].rect.y+10-c.scroll_})==0,"spread: left of the cover inserts at the start");
         Check(c.FileInsertPoint({p1.x+10,mid})==1,"spread: left half of a page inserts before it");
-        lumen::Rect gap;Check(c.FileInsertPoint({p1.Right()-10,mid},&gap)==2,"spread: right half of the left page lands between the pair");
+        lg::Rect gap;Check(c.FileInsertPoint({p1.Right()-10,mid},&gap)==2,"spread: right half of the left page lands between the pair");
         Check(gap.h>gap.w&&std::abs(gap.x+gap.w*.5f-(p1.Right()+p2.x)*.5f)<.1f,"spread: vertical line in the middle of the pair");
         Check(c.FileInsertPoint({p2.Right()-10,mid})==3,"spread: right half of the right page lands after the pair");
     }
@@ -550,7 +550,7 @@ static void RunFileInsert(){
         g.DocumentPages(std::vector<PageInfo>(7,{600,800,0,0}),32);g.Arrange({0,0,700,700});
         Check(g.grid_columns_==3,"grid test needs three columns");
         const auto p2=g.layout_[2].rect,p3=g.layout_[3].rect,p4=g.layout_[4].rect,p6=g.layout_[6].rect;
-        lumen::Rect line;
+        lg::Rect line;
         Check(g.FileInsertPoint({p4.x+10,p4.y+20})==4,"grid: left half inserts before the page");
         Check(g.FileInsertPoint({p4.Right()-10,p4.y+20},&line)==5,"grid: right half inserts after the page");
         Check(line.h>line.w&&std::abs(line.x+line.w*.5f-(p4.Right()+g.layout_[5].rect.x)*.5f)<.1f,"grid: vertical line between the two pages");
@@ -603,7 +603,7 @@ static void RunZoomTools(){
     c.ZoomBox(true);
     Check(c.ZoomBoxActive()&&boxEvents.size()==1&&boxEvents[0],"Z enters zoom-box mode");
     Check(!c.CanPan()&&c.PrefersDragOverPan(),"zoom-box drags are not touch pans");
-    Check(c.CursorAt({450,350})==lumen::CursorShape::Cross,"zoom-box cursor is a crosshair");
+    Check(c.CursorAt({450,350})==lg::CursorShape::Cross,"zoom-box cursor is a crosshair");
     const Point anchor=c.PagePoint(0,{360,245});
     c.OnMouseDown({300,200},1);c.OnMouseMove({420,290},1);
     Check(c.zoom_drag_&&std::abs(c.zoom_drag_->w-120)<.01f&&std::abs(c.zoom_drag_->h-90)<.01f,"drag draws the zoom box");
@@ -696,7 +696,7 @@ static void RunRotation(){
     const auto sr=c.ScreenRect(0,shape.bounds).Inset(-6,-6);
     Check(c.HandleAt(shape,{sr.x,sr.y})==5,"90 deg: screen top-left handle is page bottom-left");
     Check(c.HandleAt(shape,{sr.Right(),sr.Bottom()})==2,"90 deg: screen bottom-right handle is page top-right");
-    Check(c.CursorAt({sr.x+sr.w/2,sr.y})==lumen::CursorShape::SizeNS,"90 deg: handle on the screen top edge shows a vertical cursor");
+    Check(c.CursorAt({sr.x+sr.w/2,sr.y})==lg::CursorShape::SizeNS,"90 deg: handle on the screen top edge shows a vertical cursor");
     // 拖动：屏幕向右 30 → 页面向上 30（90° 下屏幕 x 对应页面 -y）。
     Annotation moved;c.update_annotation=[&](int,Annotation a){moved=a;};
     const auto edge=c.ScreenRect(0,{shape.bounds.x+1,shape.bounds.y+50,0,0});
@@ -753,6 +753,6 @@ static void RunRotation(){
 };
 }
 int main(){
-    try{lumen::App app;lpdf::CanvasTestAccess::Run();std::cout<<"PASS canvas scroll, tools, direct editing, eight-way resize, view rotation, zoom box, magnifier, read-along highlight and drag-insert positions: "<<lpdf::canvasAssertions<<" assertions\n";}
+    try{lg::App app;lpdf::CanvasTestAccess::Run();std::cout<<"PASS canvas scroll, tools, direct editing, eight-way resize, view rotation, zoom box, magnifier, read-along highlight and drag-insert positions: "<<lpdf::canvasAssertions<<" assertions\n";}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

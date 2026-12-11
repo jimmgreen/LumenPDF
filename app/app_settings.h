@@ -23,6 +23,12 @@ struct AppSettings {
     long long lastUpdateCheck{0}; // 上次检查更新的时间（Unix 秒）
     std::string skipVersion;   // 用户选择“跳过此版本”的版本号
     int dockSide{0};           // 悬浮工具坞停靠边：0 左 1 右 2 顶 3 底（拖动手柄吸附后记住）
+    int theme{0};              // 界面明暗：0 跟随系统 1 浅色 2 深色（标题栏右侧的太阳 / 月亮切换）
+    std::string background;    // 界面背景：空 = 动态树苗；"builtin:<id>" = 内置图片；其余 = 本机图片路径（UTF-8）
+    bool backgroundMatch{true};// 选图片背景时界面明暗跟着图片亮度走（暗图配深色界面）
+    bool headerHidden{false};  // 隐藏顶部操作栏（F8），把高度让给页面
+    bool propsHidden{false};   // 隐藏批注属性卡（Shift+F4）
+    bool rightMouseNav{false}; // 单手操作：右键拖动平移、按住右键滚轮缩放
     static AppSettings Parse(std::string_view text);
     std::string Serialize() const;
     bool operator==(const AppSettings&) const = default;

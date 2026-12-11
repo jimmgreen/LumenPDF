@@ -1,3 +1,3 @@
-[submodule "third_party/LUMENUI"]
-	path = third_party/LUMENUI
-	url = https://github.com/jimmgreen/LUMENUI.git
+[submodule "third_party/LiquidGlassUI"]
+	path = third_party/LiquidGlassUI
+	url = https://github.com/jimmgreen/LiquidGlassUI.git

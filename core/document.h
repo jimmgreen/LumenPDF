@@ -29,6 +29,7 @@ struct AnnotationStyle {
     uint32_t color{0xd33445}, fillColor{0xffe3e5};
     float lineWidth{1.5f};
     bool filled{}, dashed{};
+    bool cloudy{};  // 矩形 / 椭圆的云线边框（PDF /BE /S /C，MuPDF 生成外观）；与 dashed 互斥
     // PDF line-ending values: 0=None, 4=OpenArrow, 5=ClosedArrow.
     int startEnding{}, endEnding{4};
     bool operator==(const AnnotationStyle&) const = default;

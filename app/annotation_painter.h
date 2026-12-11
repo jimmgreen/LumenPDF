@@ -1,8 +1,8 @@
 #pragma once
 #include "core/document.h"
-#include <lumen/Painter.h>
+#include <lg/Core.h>
 #include <functional>
 namespace lpdf {
-void DrawAnnotationPreview(lumen::Painter&,const Annotation&,float scale,
-                           const std::function<lumen::Point(Point)>& toScreen);
+void DrawAnnotationPreview(lg::Painter&,const Annotation&,float scale,
+                           const std::function<lg::Point(Point)>& toScreen);
 }

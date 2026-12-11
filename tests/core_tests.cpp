@@ -1,5 +1,6 @@
 #include "core/conversion.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -10,6 +11,252 @@
 #include <thread>
 using namespace lpdf;
 static void Require(bool condition,const char* message){if(!condition)throw std::runtime_error(message);}
+
+namespace {
+
+auto EditableMetadata(Document& document) {
+    const auto metadata = document.Metadata();
+    return std::array{metadata.title, metadata.author, metadata.subject, metadata.keywords};
+}
+
+auto JournalState(Document& document) {
+    const auto info = document.Info();
+    return std::array{info.dirty, info.canUndo, info.canRedo};
+}
+
+std::vector<std::wstring> PageTexts(Document& document) {
+    std::vector<std::wstring> pages;
+    const auto count = static_cast<int>(document.Info().pages.size());
+    for (int page = 0; page < count; ++page)
+        pages.push_back(document.Text(page));
+    return pages;
+}
+
+void CheckMetadataJournal(const fs::path& fixtures, const fs::path& out) {
+    // A direct /Info entry in the trailer has no numbered journal parent.
+    // Insert it after the xref table so all recorded object offsets stay valid.
+    const auto source = fixtures / L"links.pdf";
+    const auto original = ReadBytes(source);
+    std::string pdf(original.begin(), original.end());
+    const auto trailerEnd = pdf.rfind("\nstartxref");
+    const auto dictionaryEnd = pdf.rfind(">>", trailerEnd);
+    Require(trailerEnd != std::string::npos && dictionaryEnd != std::string::npos,
+            "metadata test fixture must have a trailer dictionary");
+    pdf.insert(dictionaryEnd, "/Info << /Title (Original title) /Author (Original author) >> ");
+    const auto directInfo = out / L"direct-info.pdf";
+    WriteBytes(directInfo, std::vector<unsigned char>(pdf.begin(), pdf.end()));
+
+    for (const auto& input : {source, directInfo}) {
+        Document document;
+        document.Open(input);
+        const auto originalMetadata = EditableMetadata(document);
+        if (input == directInfo)
+            Require(originalMetadata[0] == L"Original title" && originalMetadata[1] == L"Original author",
+                    "direct Info test fixture must preserve its starting values");
+        Require(document.ReleaseMemory().reopened, "metadata journal also works after a clean reopen");
+
+        auto edit = document.Metadata();
+        edit.title = L"新标题";
+        edit.author = L"Author one";
+        edit.subject = L"Subject one";
+        edit.keywords = L"Keyword one";
+        document.SetMetadata(edit);
+        const auto first = EditableMetadata(document);
+        Require(first == decltype(first){edit.title, edit.author, edit.subject, edit.keywords},
+                "all editable metadata fields were applied");
+        edit.title.clear();
+        edit.author = L"Author two";
+        edit.subject = L"另一个主题";
+        edit.keywords.clear();
+        document.SetMetadata(edit);
+        const auto second = EditableMetadata(document);
+        Require(second == decltype(second){edit.title, edit.author, edit.subject, edit.keywords},
+                "metadata can replace or clear fields");
+        document.Undo();
+        Require(EditableMetadata(document) == first, "undo restores every prior metadata field");
+        document.Undo();
+        Require(EditableMetadata(document) == originalMetadata, "undo restores the original trailer metadata");
+        document.Redo();
+        Require(EditableMetadata(document) == first, "redo restores the first metadata transaction");
+        document.Redo();
+        Require(EditableMetadata(document) == second, "redo restores the second metadata transaction");
+
+        const auto saved = out / (input.stem().wstring() + L"-metadata.pdf");
+        document.Save(saved);
+        Document reopened;
+        reopened.Open(saved);
+        Require(EditableMetadata(reopened) == second, "metadata redo persists through save and reopen");
+        document.Undo();
+        Require(EditableMetadata(document) == first, "saving metadata preserves the live journal");
+    }
+}
+
+void CheckFontsAcrossHistory(const fs::path& source, const fs::path& out) {
+    const auto apply = [](Document& document, bool stamp, std::wstring_view marker) {
+        if (stamp) {
+            document.AddAnnotation(0, Tool::Stamp, {100, 350, 320, 42}, marker);
+        } else {
+            PageDecoration decoration;
+            decoration.header = marker;
+            decoration.pages = {0};
+            document.Decorate(decoration);
+        }
+    };
+
+    // Stamp and decoration appearances both embed fonts. Exercise a recreated edit
+    // and the other kind of edit after discarding a branch with embedded resources.
+    for (bool stampFirst : {false, true}) {
+        constexpr std::wstring_view discarded = L"Discarded 文档";
+        constexpr std::wstring_view first = L"Alpha 文档";
+        constexpr std::wstring_view second = L"Beta 文档";
+        Document document;
+        document.Open(source);
+        const auto initial = document.Text(0);
+        apply(document, stampFirst, discarded);
+        Require(document.Text(0).find(discarded) != std::wstring::npos,
+                "pre-undo appearance includes its embedded glyphs");
+        document.Undo();
+        Require(document.Text(0) == initial, "undo removes appearance text");
+        apply(document, stampFirst, first);
+        Require(!document.Info().canRedo, "new appearance discards the old branch");
+        apply(document, !stampFirst, second);
+        document.Undo();
+        Require(document.Text(0).find(first) != std::wstring::npos &&
+                document.Text(0).find(second) == std::wstring::npos,
+                "undo keeps the preceding appearance's glyphs");
+        document.Redo();
+
+        Document reference;
+        reference.Open(source);
+        apply(reference, stampFirst, first);
+        apply(reference, !stampFirst, second);
+        const auto contents = document.Text(0);
+        Require(contents.find(first) != std::wstring::npos && contents.find(second) != std::wstring::npos &&
+                contents.find(discarded) == std::wstring::npos,
+                "new and redone appearances extract the intended glyphs");
+        Require(document.Render(0, .65f).bgra == reference.Render(0, .65f).bgra,
+                "new and redone appearances match a fresh edit");
+        const auto saved = out / (stampFirst ? L"stamp-first.pdf" : L"decoration-first.pdf");
+        document.Save(saved);
+        Document reopened;
+        reopened.Open(saved);
+        Require(reopened.Text(0) == contents, "embedded glyphs survive history and save");
+    }
+}
+
+void CheckSaveAndReloadTransactions(const fs::path& fixtures, const fs::path& out) {
+    const auto source = out / L"save-reload.pdf";
+    const auto original = ReadBytes(fixtures / L"links.pdf");
+    WriteBytes(source, original);
+    Document document;
+    document.Open(source);
+    document.AddAnnotation(0, Tool::Rectangle, {100, 300, 70, 24});
+    document.InsertBlank(0);
+    document.Undo();
+    const auto journal = JournalState(document);
+    const auto paint = document.Render(0, .4f).bgra;
+    const auto verifyUnchanged = [&] {
+        Require(ReadBytes(source) == original, "failed transaction preserves source bytes");
+        Require(JournalState(document) == journal && document.Render(0, .4f).bgra == paint,
+                "failed transaction preserves the current appearance and history");
+    };
+
+    const std::pair<ProgressStage, int> checkpoints[] = {
+        {ProgressStage::Writing, 1}, {ProgressStage::Validating, 1},
+        {ProgressStage::Optimizing, 1}, {ProgressStage::Validating, 2},
+        {ProgressStage::Publishing, 1}
+    };
+    for (const auto& [stage, occurrence] : checkpoints) {
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+        int visits = 0;
+        bool cancelled = false;
+        try {
+            document.Save(source, cancel, [&](const OperationProgress& progress) {
+                if (progress.stage == stage && ++visits == occurrence)
+                    cancel->store(true);
+            });
+        } catch (const Cancelled&) { cancelled = true; }
+        Require(cancelled && visits == occurrence, "save honors cancellation at every checkpoint");
+        verifyUnchanged();
+    }
+
+    // Deny delete sharing to make the final atomic replacement fail without
+    // relying on file permissions or an external application.
+    const HANDLE lock = CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Require(lock != INVALID_HANDLE_VALUE, "could not lock save destination for the failure test");
+    bool failed = false;
+    bool publishing = false;
+    try {
+        document.Save(source, {}, [&](const OperationProgress& progress) {
+            publishing |= progress.stage == ProgressStage::Publishing;
+        });
+    } catch (const std::runtime_error&) { failed = true; }
+    CloseHandle(lock);
+    Require(failed && publishing, "locked destination must fail at the atomic replacement");
+    verifyUnchanged();
+
+    const auto incomplete = out / L"incomplete.pdf";
+    WriteBytes(incomplete, {'%', 'P', 'D', 'F', '-'});
+    for (const auto& candidate : {incomplete, fixtures / L"password.pdf"}) {
+        bool rejected = false;
+        try { document.Reload(candidate); }
+        catch (const std::runtime_error&) { rejected = true; }
+        Require(rejected, "reload rejects incomplete and protected replacements");
+        verifyUnchanged();
+    }
+    document.Redo();
+    Require(document.Info().pages.size() == 4, "failed transactions preserve the redo operation itself");
+    document.Reload(source);
+    Require(document.Info().pages.size() == 3 && JournalState(document) == std::array{false, false, false},
+            "successful reload returns to saved contents and resets history");
+
+    const auto locked = fixtures / L"password.pdf";
+    document.Open(locked, L"reader");
+    const auto encryptedText = PageTexts(document);
+    document.Reload(locked);
+    Require(document.OpenedWithPassword() && PageTexts(document) == encryptedText,
+            "reload reuses the current document's password");
+}
+
+void CheckInsertedPageOrder(const fs::path& fixtures, const fs::path& out) {
+    const auto source = fixtures / L"links.pdf";
+    const auto alpha = out / L"insert-alpha.pdf";
+    const auto beta = out / L"insert-beta.pdf";
+    Document::TextToPdf(L"Alpha insertion", alpha);
+    Document::TextToPdf(L"Beta insertion", beta);
+
+    Document target;
+    target.Open(source);
+    const auto baseline = PageTexts(target);
+    std::vector<std::wstring> inserted;
+    for (const auto& input : {beta, source, alpha, beta}) {
+        Document part;
+        part.Open(input);
+        const auto texts = PageTexts(part);
+        inserted.insert(inserted.end(), texts.begin(), texts.end());
+    }
+    for (int position = 0; position <= static_cast<int>(baseline.size()); ++position) {
+        target.Open(source);
+        target.InsertPdfs(position - 1, {beta, source, alpha, beta});
+        auto expected = baseline;
+        expected.insert(expected.begin() + position, inserted.begin(), inserted.end());
+        Require(PageTexts(target) == expected, "batch insert preserves source and page order at every gap");
+        target.Undo();
+        Require(PageTexts(target) == baseline, "one undo removes the entire inserted batch");
+        const auto history = JournalState(target);
+        bool rejected = false;
+        try { target.InsertPdfs(position - 1, {alpha, fixtures / L"password.pdf", beta}); }
+        catch (const PasswordRequired&) { rejected = true; }
+        Require(rejected && JournalState(target) == history && PageTexts(target) == baseline,
+                "a failed later source cannot replace an existing redo branch");
+        target.Redo();
+        Require(PageTexts(target) == expected, "redo restores the full ordered insertion");
+    }
+}
+
+} // namespace
+
 int wmain(int argc,wchar_t** argv){
     if(argc==2&&std::wstring_view(argv[1])==L"--wait-worker"){Sleep(120000);return 0;}
     if(argc==4&&std::wstring_view(argv[1])==L"--word-worker")return WordWorker(argv[2],argv[3]);
@@ -17,6 +264,10 @@ int wmain(int argc,wchar_t** argv){
         const fs::path out=argc>1?fs::path(argv[1]):fs::path(L"test-output");fs::create_directories(out);
         if(argc<3||std::wstring_view(argv[2])!=L"--features"){
         Require(ParsePageRange(L"1-3,5",5)==std::vector<int>({0,1,2,4}),"range expansion");
+        // #2：坏 UTF-8（落单代理项的 CESU 序列、GBK 字节）不再抛异常，坏字节换成 U+FFFD，好的部分保留。
+        Require(Wide("\xED\xA0\x80" "ab").ends_with(L"ab")&&Wide("\xED\xA0\x80" "ab").find(L'\uFFFD')!=std::wstring::npos,"lone surrogate decodes leniently");
+        Require(Wide("\xD6\xD0\xCE\xC4 ok").ends_with(L" ok"),"GBK bytes decode leniently");
+        Require(Wide("\xE4\xB8\xAD")==L"\u4E2D","valid UTF-8 unchanged");
         bool rejected=false;try{(void)ParsePageRange(L"2-1",5);}catch(...){rejected=true;}Require(rejected,"invalid range accepted");
         Require(QuoteArg(L"a\\\"b\\")==L"\"a\\\\\\\"b\\\\\"","Windows argument quoting");
         const std::wstring sample=L"LumenPDF test\n中文测试：栖间阅读空间。\n文字、图像与页面合并。\n";
@@ -492,10 +743,16 @@ int wmain(int argc,wchar_t** argv){
             auto visible=d.Render(0,.5f),withoutComments=d.Render(0,.5f,{},-1,false,true);Require(visible.bgra!=withoutComments.bgra,"annotation rendering switch");Require(d.Render(0,.5f).bgra==visible.bgra,"render cache separates annotation visibility");
             auto cancel=std::make_shared<std::atomic_bool>(true);bool searchCancelled=false;try{d.SearchPage(0,L"Links",{},cancel);}catch(const Cancelled&){searchCancelled=true;}Require(searchCancelled,"search cancellation");
         }
+        const auto regressionOutput = out / L"regression-properties";
+        fs::create_directories(regressionOutput);
+        const auto regressionFixtures = fs::path(__FILE__).parent_path() / L"fixtures";
+        CheckMetadataJournal(regressionFixtures, regressionOutput);
+        CheckFontsAcrossHistory(regressionFixtures / L"links.pdf", regressionOutput);
+        CheckSaveAndReloadTransactions(regressionFixtures, regressionOutput);
+        CheckInsertedPageOrder(regressionFixtures, regressionOutput);
         std::cout<<"PASS: Unicode, ranges, rendering, editable annotations, undo/redo, pages, lossless visible merge, bookmarks, safe save and cancellation.\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<"\n";return 1;}
 }
-
 
 

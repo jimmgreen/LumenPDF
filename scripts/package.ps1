@@ -1,14 +1,13 @@
-﻿# 生成便携目录 dist/LumenPDF-<版本>-win-x64、便携 zip，以及（找到 Inno Setup 时）安装程序。
-# 版本默认取自 CMakeLists.txt。用法：scripts/package.ps1 [-Version x.y.z] [-NoInstaller] [-Iscc <ISCC.exe>]
-param([string]$Version='',[switch]$NoInstaller,[string]$Iscc='')
+﻿# 生成便携目录 dist/LumenPDF-<版本>-win-x64、便携 zip，以及自写的安装程序 dist/LumenPDF-<版本>-setup.exe。
+# 版本默认取自 CMakeLists.txt。用法：scripts/package.ps1 [-Version x.y.z] [-NoInstaller]
+param([string]$Version='',[switch]$NoInstaller)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 if(!$Version){$Version=(Select-String -LiteralPath "$root/CMakeLists.txt" -Pattern 'project\(LumenPDF VERSION ([0-9.]+)').Matches[0].Groups[1].Value}
 $package=Join-Path $root "dist/LumenPDF-$Version-win-x64"
 if(Test-Path -LiteralPath $package){Remove-Item -LiteralPath $package -Recurse -Force}
 New-Item -ItemType Directory -Force -Path $package | Out-Null
-Copy-Item -LiteralPath "$root/build/app/LumenPDF.exe","$root/build/app/lumatext.dll" -Destination $package
-Copy-Item -LiteralPath "$root/build/app/licenses" -Destination $package -Recurse -Force
+Copy-Item -LiteralPath "$root/build/app/LumenPDF.exe" -Destination $package
 Copy-Item -LiteralPath "$root/README.md","$root/LICENSE" -Destination $package
 $vswhere=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vs=& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -19,10 +18,12 @@ if(!$crtDir){throw 'C++ x64 redistributable runtime not found'}
 Get-ChildItem -LiteralPath $crtDir.FullName -Filter '*.dll' | Copy-Item -Destination $package
 $notices=Join-Path $package 'notices'
 New-Item -ItemType Directory -Force -Path $notices | Out-Null
-$lumenLicense=if(Test-Path -LiteralPath "$root/third_party/LUMENUI/LICENSE"){"$root/third_party/LUMENUI/LICENSE"}else{"$root/../LUMENUI/LICENSE"}
-if(Test-Path -LiteralPath $lumenLicense){Copy-Item -LiteralPath $lumenLicense -Destination "$notices/LUMEN-MIT.txt"}else{Write-Warning "LUMENUI 缺少 LICENSE 文件，便携包未包含 LUMEN 许可声明"}
-$lumenRoot=Split-Path $lumenLicense -Parent
-$paper=Join-Path $lumenRoot 'third_party/paper-shaders'
+# 界面库 LiquidGlassUI：第三方声明（光学算法、Paper Shaders、Hugeicons）；其底层部分代码迁自 LUMENUI（MIT），找得到就一并附上。
+$lg=if(Test-Path -LiteralPath "$root/third_party/LiquidGlassUI/CMakeLists.txt"){"$root/third_party/LiquidGlassUI"}else{"$root/../LiquidGlassUI"}
+if(Test-Path -LiteralPath "$lg/THIRD_PARTY_NOTICES.md"){Copy-Item -LiteralPath "$lg/THIRD_PARTY_NOTICES.md" -Destination "$notices/LiquidGlassUI-notices.md"}else{Write-Warning "找不到 LiquidGlassUI/THIRD_PARTY_NOTICES.md，便携包未包含界面库声明"}
+$lumenLicense=@("$lg/third_party/LUMENUI-LICENSE.txt","$root/third_party/LUMENUI/LICENSE","$root/../LUMENUI/LICENSE") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if($lumenLicense){Copy-Item -LiteralPath $lumenLicense -Destination "$notices/LUMEN-MIT.txt"}
+$paper=Join-Path $lg 'third_party/paper-shaders'
 if(Test-Path -LiteralPath "$paper/LICENSE"){New-Item -ItemType Directory -Force -Path "$notices/PaperShaders" | Out-Null;Copy-Item -LiteralPath "$paper/LICENSE","$paper/NOTICE" -Destination "$notices/PaperShaders" -ErrorAction SilentlyContinue}
 $mu=Join-Path $root 'build/deps/mupdf-1.28.4-source'
 $licenseFiles=Get-ChildItem -LiteralPath $mu -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE|OFL|copyright)([._-]|$)' }
@@ -42,15 +43,12 @@ $zip=Join-Path $root "dist/LumenPDF-$Version-portable-x64.zip"
 if(Test-Path -LiteralPath $zip){Remove-Item -LiteralPath $zip -Force}
 Compress-Archive -Path "$package/*" -DestinationPath $zip
 "PORTABLE $zip $((Get-Item -LiteralPath $zip).Length)"
-# Inno Setup 安装程序（按当前用户安装，无需管理员）
+# 自写安装程序（installer/，液态玻璃界面，按当前用户安装、无需管理员）：
+# 构建引导程序 LumenPDFSetup.exe 与打包器 lpdf_pack.exe（静态 CRT，独立构建树 build/setup），再把便携目录打进去。
 if($NoInstaller){exit 0}
-if(!$Iscc){
-    foreach($candidate in "$env:LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe","${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe","$env:ProgramFiles/Inno Setup 6/ISCC.exe"){
-        if(Test-Path -LiteralPath $candidate){$Iscc=$candidate;break}
-    }
-}
-if(!$Iscc){Write-Warning '未找到 Inno Setup 6（ISCC.exe），只生成便携包';exit 0}
-& $Iscc /Q "/DAppVersion=$Version" "/DSourceDir=$package" "/DOutputDir=$(Join-Path $root 'dist')" (Join-Path $root 'installer/LumenPDF.iss')
-if($LASTEXITCODE){throw "Inno Setup 编译失败：$LASTEXITCODE"}
+cmd /c "`"$root\installer\build_setup.bat`""
+if($LASTEXITCODE){throw "安装程序构建失败：$LASTEXITCODE"}
 $setup=Join-Path $root "dist/LumenPDF-$Version-setup.exe"
+& (Join-Path $root 'build/setup/lpdf_pack.exe') --stub (Join-Path $root 'build/setup/LumenPDFSetup.exe') --source $package --version $Version --out $setup
+if($LASTEXITCODE){throw "打包安装程序失败：$LASTEXITCODE"}
 "SETUP $setup $((Get-Item -LiteralPath $setup).Length)"

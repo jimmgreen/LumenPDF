@@ -15,6 +15,10 @@ struct PrintSettings {
     int orientation{};           // 纸张方向：0=自动（按版面），1=纵向，2=横向
     int rangeMode{};             // 预览对话框中的页码选择：0=全部，1=当前页，2=自定义
     std::wstring range;          // 自定义页码，例如 1-3,5
+    // #13 打印机首选项：预览里“打印机首选项…”或上次系统打印对话框返回的打印机与完整 DEVMODE（含驱动私有部分）。
+    // 为空 = 默认打印机的默认设置。系统打印对话框以它为初值，用户在那里的最终选择优先。
+    std::wstring printer;
+    std::vector<unsigned char> devMode;
 };
 using PrintSheet = std::vector<int>; // -1 is a blank booklet slot
 std::vector<PrintSheet> PlanPrint(const PrintSettings& settings);
@@ -45,7 +49,12 @@ struct PaperInfo {
 };
 std::wstring DefaultPrinterName();
 // 查询打印机（空 = 默认打印机）的默认纸张；可能较慢（网络打印机），应在工作线程调用。
-PaperInfo QueryPaper(const std::wstring& printer={});
+PaperInfo QueryPaper(const std::wstring& printer={},const std::vector<unsigned char>& devMode={});
+// 界面线程：弹出打印机驱动自己的“首选项”对话框（纸张、纸盒、双面、质量……）。devMode 为空时从驱动默认值开始；
+// landscape 预置方向。确定返回 true 并写回完整 DEVMODE；取消或出错返回 false，devMode 保持不变。
+bool EditPrinterPreferences(HWND owner,const std::wstring& printer,std::vector<unsigned char>& devMode,bool landscape);
+// DEVMODE 中的纸张方向：1 纵向，2 横向，0 未指定 / 无效。
+int DevModeOrientation(const std::vector<unsigned char>& devMode);
 PaperInfo Oriented(const PaperInfo& portrait,bool landscape);
 std::wstring PaperName(const PaperInfo& paper);   // “A4”“Letter”或“210 × 297 毫米”
 // 自动方向：按首个要打印页面的宽高与每面网格，选择能让版面最大的纸张方向。

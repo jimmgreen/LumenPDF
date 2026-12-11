@@ -6,7 +6,7 @@
 #include "ui.h"
 #include "update_install.h"
 #include "update_net.h"
-#include <lumen/Dialog.h>
+#include "dialog_spec.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <chrono>
@@ -15,7 +15,7 @@
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 
 struct Application::UpdateSession {
     std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
@@ -24,8 +24,8 @@ struct Application::UpdateSession {
     update::InstallKind kind{update::InstallKind::Portable};
     update::DownloadProgress progress;
     fs::path file, staged;
-    ProgressBar* bar{};
-    Label* line{};
+    lg::Progress* bar{};
+    ui::TextLabel* line{};
 };
 
 namespace {
@@ -98,14 +98,14 @@ void Application::CheckForUpdates(bool manual) {
             if (!settingsFile_.empty()) { settings_.lastUpdateCheck = Now(); SaveSettings(); }
             if (!result.manifest) {
                 log::Warn(L"检查更新失败：" + result.error);
-                if (manual) { status_->Text(L"检查更新失败"); window_.Alert(L"检查更新失败", result.error); }
+                if (manual) { status_->Text(L"检查更新失败"); Alert(L"检查更新失败", result.error); }
                 return;
             }
             log::Info(L"升级清单来自 " + update::Widen(update::HostOf(result.source)) + L"，最新版本 " + update::Widen(result.manifest->version));
             if (!update::IsNewer(result.manifest->version, update::kCurrentVersion)) {
                 if (manual) {
                     status_->Text(L"已是最新版本");
-                    window_.Alert(L"已是最新版本", L"当前版本 " + update::Widen(update::kCurrentVersion) + L" 已是最新。");
+                    Alert(L"已是最新版本", L"当前版本 " + update::Widen(update::kCurrentVersion) + L" 已是最新。");
                 }
                 return;
             }
@@ -125,7 +125,7 @@ void Application::CheckForUpdates(bool manual) {
 void Application::ShowUpdateOffer(bool manual, int attempt) {
     auto& s = Updates();
     if (!s.manifest) return;
-    if (window_.DialogActive()) {
+    if (DialogActive()) {
         // 其它对话框 / 菜单正在关闭（有动画）：稍后重试，仍被占用就只在状态栏和菜单里提示。
         if (attempt < 10) window_.SetTimeout(.4f, [this, manual, attempt] { ShowUpdateOffer(manual, attempt + 1); });
         else status_->Text(L"发现新版本 " + update::Widen(s.manifest->version) + L"  ·  在“更多 → 发现新版本”中查看");
@@ -142,12 +142,12 @@ void Application::ShowUpdateOffer(bool manual, int attempt) {
     const std::wstring notes = update::Widen(m.notes.size() > 3000 ? m.notes.substr(0, 3000) + "…" : m.notes);
     const std::wstring page = update::Widen(m.page);
     dialog.content = [notes, page](Panel& panel) {
-        if (!notes.empty()) { auto& text = panel.Add<Label>(notes, TextRole::Body); text.Wrap(true); }
-        auto& hint = panel.Add<Label>(L"国内网络会自动测速并选择加速线路；下载后校验 SHA-256，安装前还会再询问你。", TextRole::Caption);
+        if (!notes.empty()) { auto& text = panel.Add<ui::TextLabel>(notes, TextRole::Body); text.Wrap(true); }
+        auto& hint = panel.Add<ui::TextLabel>(L"国内网络会自动测速并选择加速线路；下载后校验 SHA-256，安装前还会再询问你。", TextRole::Caption);
         hint.Secondary(true).Wrap(true);
         if (!page.empty()) {
-            auto& link = panel.Add<Button>(L"在 GitHub 查看发布说明", ButtonKind::Subtle);
-            link.Glyph(icon::kInfo).SizeClass(ButtonSize::Small).Role(TextRole::Caption);
+            auto& link = panel.Add<ui::PdfButton>(L"在 GitHub 查看发布说明", ButtonKind::Subtle);
+            link.Glyph(glyph::kInfo);
             link.OnClick([page] { ShellExecuteW(nullptr, L"open", page.c_str(), nullptr, nullptr, SW_SHOWNORMAL); });
         }
     };
@@ -165,7 +165,7 @@ void Application::ShowUpdateOffer(bool manual, int attempt) {
             status_->Text(L"已跳过 " + update::Widen(session->manifest->version) + L"，仍可在“更多 → 检查更新”中手动升级");
         }
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 void Application::StartUpdateDownload() {
@@ -212,14 +212,14 @@ void Application::StartUpdateDownload() {
             const bool dialog = session->bar != nullptr;
             session->bar = nullptr;
             session->line = nullptr;
-            if (dialog) window_.CloseDialog();
+            if (dialog) CloseDialog();
             if (result.cancelled) { status_->Text(L"已取消下载升级（已下载部分会保留）"); log::Info(L"取消下载升级"); return; }
             if (!error.empty()) {
                 log::Warn(L"下载升级失败：" + error);
                 status_->Text(L"下载升级失败");
                 std::wstring page = session->manifest ? update::Widen(session->manifest->page) : L"";
                 window_.Dispatcher().Post([this, error, page] {
-                    window_.Alert(L"下载升级失败", error + (page.empty() ? L"" : L"\n\n可以稍后重试，或手动下载：" + page));
+                    Alert(L"下载升级失败", error + (page.empty() ? L"" : L"\n\n可以稍后重试，或手动下载：" + page));
                 });
                 return;
             }
@@ -236,17 +236,17 @@ void Application::StartUpdateDownload() {
 void Application::ShowUpdateProgress() {
     auto& s = Updates();
     if (!s.downloading || !s.manifest) return;
-    if (window_.DialogActive()) return;
+    if (DialogActive()) return;
     DialogSpec dialog;
     dialog.title = L"正在下载 LumenPDF " + update::Widen(s.manifest->version);
     dialog.message = L"可以继续使用 LumenPDF；关闭此窗口后在后台下载。";
     dialog.size = DialogSize::Standard;
     auto session = updateSession_;
     dialog.content = [session](Panel& panel) {
-        session->bar = &panel.Add<ProgressBar>();
+        session->bar = &panel.Add<lg::Progress>();
         session->bar->Indeterminate(session->progress.probing || session->progress.verifying);
         session->bar->Value(session->progress.total ? static_cast<float>(session->progress.done) / session->progress.total : 0.f);
-        session->line = &panel.Add<Label>(ProgressText(session->progress), TextRole::Caption);
+        session->line = &panel.Add<ui::TextLabel>(ProgressText(session->progress), TextRole::Caption);
         session->line->Secondary(true).Wrap(true);
     };
     dialog.primary = {L"后台下载", {}};
@@ -257,13 +257,13 @@ void Application::ShowUpdateProgress() {
         session->line = nullptr;
         if (result == DialogResult::Close && session->downloading) { session->cancel->store(true); status_->Text(L"正在取消下载…"); }
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 void Application::ConfirmUpdateInstall(int attempt) {
     auto& s = Updates();
     if (!s.ready || !s.manifest) return;
-    if (window_.DialogActive()) {
+    if (DialogActive()) {
         if (attempt < 10) window_.SetTimeout(.4f, [this, attempt] { ConfirmUpdateInstall(attempt + 1); });
         else status_->Text(L"升级已下载  ·  在“更多”菜单中安装");
         return;
@@ -294,7 +294,7 @@ void Application::ConfirmUpdateInstall(int attempt) {
             status_->Text(L"升级已下载，可随时在“更多”菜单中安装");
         }
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 void Application::RunPendingUpdate() {
@@ -310,30 +310,30 @@ void Application::RunPendingUpdate() {
 }
 
 void Application::ShowAbout() {
-    if (window_.DialogActive()) return;
+    if (DialogActive()) return;
     DialogSpec dialog;
     dialog.title = L"关于 LumenPDF";
     dialog.message = L"版本 " + update::Widen(update::kCurrentVersion) + (update::DetectInstallKind(ExeDir()) == update::InstallKind::Installer ? L"（安装版）" : L"（便携版）") +
                      L"  ·  本地 PDF 阅读、批注与页面整理";
     dialog.size = DialogSize::Standard;
     dialog.content = [](Panel& panel) {
-        auto& license = panel.Add<Label>(L"LumenPDF 是自由软件，按 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）发布，源代码公开在 GitHub。"
+        auto& license = panel.Add<ui::TextLabel>(L"LumenPDF 是自由软件，按 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）发布，源代码公开在 GitHub。"
                                          L"\n第三方组件：MuPDF 1.28.4（AGPL-3.0，Artifex）、LUMEN 界面库（MIT）、LumaText 文字排版（MIT）。许可文本随程序附在 licenses 与 notices 文件夹中。"
                                          L"\n\n联网说明：只有“检查更新”会访问网络（GitHub / jsDelivr / 下载加速镜像），只下载版本信息与安装包，不上传任何文档或使用数据。",
                                          TextRole::Caption);
         license.Wrap(true);
         auto& row = panel.Add<Row>();
         row.Spacing(8);
-        auto& source = row.Add<Button>(L"源代码（GitHub）", ButtonKind::Standard);
-        source.SizeClass(ButtonSize::Small).Role(TextRole::Caption);
+        auto& source = row.Add<ui::PdfButton>(L"源代码（GitHub）", ButtonKind::Standard);
+        source;
         source.OnClick([] { ShellExecuteW(nullptr, L"open", L"https://github.com/jimmgreen/LumenPDF", nullptr, nullptr, SW_SHOWNORMAL); });
-        auto& releases = row.Add<Button>(L"所有版本", ButtonKind::Subtle);
-        releases.SizeClass(ButtonSize::Small).Role(TextRole::Caption);
+        auto& releases = row.Add<ui::PdfButton>(L"所有版本", ButtonKind::Subtle);
+        releases;
         releases.OnClick([] { ShellExecuteW(nullptr, L"open", L"https://github.com/jimmgreen/LumenPDF/releases", nullptr, nullptr, SW_SHOWNORMAL); });
     };
     dialog.primary = {L"检查更新", {}};
     dialog.close = {L"关闭", {}};
     dialog.on_result = [this](DialogResult result) { if (result == DialogResult::Primary) window_.Dispatcher().Post([this] { CheckForUpdates(true); }); };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 }

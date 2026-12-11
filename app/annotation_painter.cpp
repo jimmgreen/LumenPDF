@@ -6,8 +6,8 @@
 
 namespace lpdf {
 using Microsoft::WRL::ComPtr;
-void DrawAnnotationPreview(lumen::Painter& painter,const Annotation& a,float scale,
-                           const std::function<lumen::Point(Point)>& screen) {
+void DrawAnnotationPreview(lg::Painter& painter,const Annotation& a,float scale,
+                           const std::function<lg::Point(Point)>& screen) {
     auto* dc=painter.DeviceContext();if(!dc)return;
     ComPtr<ID2D1Factory> factory;dc->GetFactory(&factory);
     ComPtr<ID2D1PathGeometry> geometry;ComPtr<ID2D1GeometrySink> sink;
@@ -17,7 +17,37 @@ void DrawAnnotationPreview(lumen::Painter& painter,const Annotation& a,float sca
     auto begin=[&](Point p,bool fill){sink->BeginFigure(point(p),fill?D2D1_FIGURE_BEGIN_FILLED:D2D1_FIGURE_BEGIN_HOLLOW);};
     auto line=[&](Point p){sink->AddLine(point(p));};
     bool fill=false,stroke=true;float markupWidth=-1;
-    if(a.type==Tool::Rectangle){
+    // 云线（#4）：沿视觉顺时针的闭合轮廓等距取点，相邻点之间画向外鼓的半圆弧，近似 MuPDF 生成的云线外观。
+    auto cloud=[&](const std::vector<Point>& ring){
+        const size_t n=ring.size();if(n<3)return;
+        auto dist=[](Point u,Point v){return std::hypot(v.x-u.x,v.y-u.y);};
+        float total=0;for(size_t i=0;i<n;++i)total+=dist(ring[i],ring[(i+1)%n]);
+        const int count=std::max(6,static_cast<int>(std::lround(total/std::max(5.0f,a.style.lineWidth*4.5f))));
+        const float step=total/count;std::vector<Point> pts;pts.reserve(static_cast<size_t>(count));
+        size_t edge=0;float into=0;
+        for(int k=0;k<count;++k){
+            float want=k*step;
+            while(edge<n){const float len=dist(ring[edge],ring[(edge+1)%n]);if(want-into<=len||edge+1==n)break;into+=len;++edge;}
+            const Point u=ring[edge%n],v=ring[(edge+1)%n];const float len=std::max(1e-4f,dist(u,v)),t=std::clamp((want-into)/len,0.0f,1.0f);
+            pts.push_back({u.x+(v.x-u.x)*t,u.y+(v.y-u.y)*t});
+        }
+        begin(pts[0],a.style.filled);
+        for(int k=1;k<=count;++k){
+            const auto from=point(pts[static_cast<size_t>(k-1)]),to=point(pts[static_cast<size_t>(k%count)]);
+            const float r=std::hypot(to.x-from.x,to.y-from.y)*.5f+.01f;
+            sink->AddArc(D2D1::ArcSegment(to,D2D1::SizeF(r,r),0,D2D1_SWEEP_DIRECTION_CLOCKWISE,D2D1_ARC_SIZE_SMALL));
+        }
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);fill=a.style.filled;
+    };
+    if(a.type==Tool::Rectangle&&a.style.cloudy){
+        const float inset=std::min({a.style.lineWidth/2,a.bounds.w/2,a.bounds.h/2});const auto& r=a.bounds;
+        cloud({{r.x+inset,r.y+inset},{r.x+r.w-inset,r.y+inset},{r.x+r.w-inset,r.y+r.h-inset},{r.x+inset,r.y+r.h-inset}});
+    }else if(a.type==Tool::Ellipse&&a.style.cloudy){
+        const float inset=std::min({a.style.lineWidth/2,a.bounds.w/2,a.bounds.h/2});
+        const auto& r=a.bounds;const float rx=r.w/2-inset,ry=r.h/2-inset,cx=r.x+r.w/2,cy=r.y+r.h/2;
+        std::vector<Point> ring;for(int i=0;i<64;++i){const float t=6.2831853f*i/64;ring.push_back({cx+rx*std::cos(t),cy+ry*std::sin(t)});}
+        cloud(ring);
+    }else if(a.type==Tool::Rectangle){
         // PDF Square's Rect includes the stroke; keep the preview inside it too.
         const float inset=std::min({a.style.lineWidth/2,a.bounds.w/2,a.bounds.h/2});
         const auto& r=a.bounds;begin({r.x+inset,r.y+inset},a.style.filled);
@@ -80,10 +110,10 @@ void DrawAnnotationPreview(lumen::Painter& painter,const Annotation& a,float sca
         auto props=D2D1::StrokeStyleProperties(round?D2D1_CAP_STYLE_ROUND:D2D1_CAP_STYLE_FLAT,
             round?D2D1_CAP_STYLE_ROUND:D2D1_CAP_STYLE_FLAT,D2D1_CAP_STYLE_FLAT,
             round?D2D1_LINE_JOIN_ROUND:D2D1_LINE_JOIN_MITER,10,
-            a.style.dashed&&markupWidth<0?D2D1_DASH_STYLE_CUSTOM:D2D1_DASH_STYLE_SOLID,0);
+            a.style.dashed&&!a.style.cloudy&&markupWidth<0?D2D1_DASH_STYLE_CUSTOM:D2D1_DASH_STYLE_SOLID,0);
         const float width=markupWidth>0?markupWidth:std::max(.1f,a.style.lineWidth);
         const float dashes[]{4/width,3/width};ComPtr<ID2D1StrokeStyle> style;
-        const bool dashed=a.style.dashed&&markupWidth<0;
+        const bool dashed=a.style.dashed&&!a.style.cloudy&&markupWidth<0;
         factory->CreateStrokeStyle(props,dashed?dashes:nullptr,dashed?2:0,&style);
         dc->DrawGeometry(geometry.Get(),ink.Get(),width*scale,style.Get());
     }

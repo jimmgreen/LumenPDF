@@ -1,20 +1,20 @@
 #pragma once
 #include "core/document.h"
-#include <lumen/TextLayout.h>
+#include <lg/Core.h>
 #include <algorithm>
 #include <cmath>
 namespace lpdf {
-inline lumen::TextTypography AnnotationTypography(const Annotation& a,float scale=1){
-    lumen::TextTypography style;
+inline lg::TextTypography AnnotationTypography(const Annotation& a,float scale=1){
+    lg::TextTypography style;
     style.family=a.textFormat.family;style.size=a.fontSize*scale;
     style.weight=a.textFormat.bold?700:400;style.italic=a.textFormat.italic;
     style.underline=a.textFormat.underline;style.line_height=a.fontSize*1.2f*scale;
-    style.alignment=a.textFormat.alignment==1?lumen::Align::Center:a.textFormat.alignment==2?lumen::Align::Trailing:lumen::Align::Leading;
+    style.alignment=a.textFormat.alignment==1?lg::Align::Center:a.textFormat.alignment==2?lg::Align::Trailing:lg::Align::Leading;
     return style;
 }
 // Sizes are PDF points here. Multiplying once by the page's DIP/point scale
 // happens when placing/drawing; display DPI is applied only by Painter.
-inline Rect FitTextBounds(const Annotation& a,const PageInfo& page,lumen::TextLayout& layout){
+inline Rect FitTextBounds(const Annotation& a,const PageInfo& page,lg::TextLayout& layout){
     const float right=page.originX+page.width,bottom=page.originY+page.height;
     const float available=std::max(6.0f,right-a.bounds.x);
     float width=a.textSizing==TextSizing::Auto?available:std::clamp(a.bounds.w,6.0f,available);

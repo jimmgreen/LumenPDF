@@ -2,7 +2,7 @@
 
 **轻量、本地、开源的 Windows PDF 阅读与整理工具。** 安装包约 22 MB，打开快、占用小；阅读、批注、填表签名、涂黑、合并拆分、压缩、Office 转 PDF 都在本机完成，文档不上传。
 
-C++20 · [MuPDF 1.28.4](https://mupdf.com) · [LUMEN](https://github.com/jimmgreen/LUMENUI) 界面库 · Windows 10 1809+ / 11 x64 · AGPL-3.0
+C++20 · [MuPDF 1.28.4](https://mupdf.com) · [LiquidGlassUI](https://github.com/jimmgreen/LiquidGlassUI) 液态玻璃界面库 · Windows 10 1809+ / 11 x64 · AGPL-3.0
 
 <p align="center">
   <a href="https://github.com/jimmgreen/LumenPDF/releases/latest"><img src="https://img.shields.io/github/v/release/jimmgreen/LumenPDF?label=%E4%B8%8B%E8%BD%BD&color=2f6fe4" alt="下载最新版"></a>
@@ -37,11 +37,11 @@ C++20 · [MuPDF 1.28.4](https://mupdf.com) · [LUMEN](https://github.com/jimmgre
 | `LumenPDF-<版本>-portable-x64.zip` | 便携版：解压即用，整个文件夹可随意移动 |
 | `SHA256SUMS` | 安装包的 SHA-256 校验值 |
 
-**国内下载慢？** 在 GitHub 下载地址前加上加速镜像前缀即可，例如 v0.4.0 安装版：
+**国内下载慢？** 在 GitHub 下载地址前加上加速镜像前缀即可，例如 v0.5.0 安装版：
 
 ```
-https://gh-proxy.com/https://github.com/jimmgreen/LumenPDF/releases/download/v0.4.0/LumenPDF-0.4.0-setup.exe
-https://ghfast.top/https://github.com/jimmgreen/LumenPDF/releases/download/v0.4.0/LumenPDF-0.4.0-setup.exe
+https://gh-proxy.com/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.0/LumenPDF-0.5.0-setup.exe
+https://ghfast.top/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.0/LumenPDF-0.5.0-setup.exe
 ```
 
 这些镜像是第三方公益服务，可用性随时可能变化；下载后可用 `SHA256SUMS` 核对（PowerShell：`Get-FileHash <文件>`）。
@@ -89,15 +89,15 @@ build.bat
 ```
 
 - `build.bat` 首次运行时下载并编译固定版本的 MuPDF 1.28.4（校验 SHA-256 `2D97E043A616F96B148657C9C3D81AD71C4BD2052C59A2A3315AD842599340F9`），然后编译并运行全部测试（`ctest`）。
-- LUMEN 界面库以 git submodule 形式位于 `third_party/LUMENUI`；若不存在，则回退到并列目录 `../LUMENUI`，也可用 CMake 变量 `LUMEN_SOURCE_DIR` 指定。
-- 产物：`build/app/LumenPDF.exe`（同目录的 `lumatext.dll` 为文字渲染依赖）。
-- `scripts/package.ps1` 生成便携目录、便携 zip，找到 Inno Setup 6 时同时生成安装程序。
+- 界面库 LiquidGlassUI 优先取 `third_party/LiquidGlassUI`，否则并列目录 `../LiquidGlassUI`，也可用 CMake 变量 `LIQUIDGLASS_SOURCE_DIR` 指定；它自带窗口、控件、DirectWrite 文字、输入法与 UIA 底层，不再需要 LUMENUI / LumaText。
+- 产物：`build/app/LumenPDF.exe`（单个 exe，无额外界面 DLL）。
+- `scripts/package.ps1` 生成便携目录、便携 zip，并用 `installer/` 的自写安装程序（液态玻璃界面，`installer/build_setup.bat` 构建）打出安装版。
 
-目录结构：`core/` PDF 文档逻辑（MuPDF）；`app/` 界面与交互；`tests/` 回归测试与样本；`installer/` Inno Setup 脚本；`scripts/` 构建、打包与发布工具；`docs/` 设计说明与[开发记录](docs/开发记录.md)。
+目录结构：`core/` PDF 文档逻辑（MuPDF）；`app/` 界面与交互；`tests/` 回归测试与样本；`installer/` 自写安装 / 卸载程序与打包器；`scripts/` 构建、打包与发布工具；`docs/` 设计说明与[开发记录](docs/开发记录.md)。
 
 ### 发布新版本（维护者）
 
-1. 修改 `CMakeLists.txt`、`app/app.rc`、`installer/LumenPDF.iss` 中的版本号，运行 `build.bat` 与 `scripts/package.ps1`。
+1. 修改 `CMakeLists.txt`、`app/app.rc` 中的版本号（安装程序的版本取自 `CMakeLists.txt`），运行 `build.bat` 与 `scripts/package.ps1`。
 2. 生成并签名升级清单（私钥在仓库之外，默认 `%USERPROFILE%\.lumenpdf\update-signing-key.pem`）：
    ```bat
    python scripts\update_signing.py manifest --version x.y.z --notes-file notes.md ^
@@ -111,7 +111,6 @@ build.bat
 LumenPDF 按 [GNU Affero 通用公共许可证 v3](LICENSE)（或更新版本）发布。
 
 - MuPDF：Artifex Software，AGPL-3.0 / 商业双许可，本项目使用其 AGPL 许可；其随附依赖的声明在发行包 `notices/MuPDF/`。
-- LUMEN 界面库：MIT，声明在发行包 `notices/LUMEN-MIT.txt`。
-- LumaText 文字排版：MIT，以预编译库形式随 LUMEN 提供，许可在发行包 `licenses/`。
-- LUMEN 内含移植自 [Paper Shaders](https://shaders.paper.design) 的着色器代码：Apache-2.0，声明在发行包 `notices/PaperShaders/`。
+- LiquidGlassUI 界面库：所含第三方算法、图标与着色器的声明在发行包 `notices/LiquidGlassUI-notices.md`；其底层部分代码迁自 LUMEN 界面库（MIT，发行包 `notices/LUMEN-MIT.txt`）。
+- LiquidGlassUI 内含移植自 [Paper Shaders](https://shaders.paper.design) 的着色器代码：Apache-2.0，声明在发行包 `notices/PaperShaders/`。
 - Microsoft C++ 运行库按其运行库许可随附，不属于本项目的 AGPL 授权范围。

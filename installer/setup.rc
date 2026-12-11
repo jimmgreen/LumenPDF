@@ -1,0 +1,32 @@
+#pragma code_page(65001)
+#include <windows.h>
+#include "setup_version.h"
+// 与 LumenPDF 同一套图标与品牌标志（窗口 / 任务栏图标 = 1；欢迎页标志 = RCDATA 3）。
+1 ICON "../app/app.ico"
+3 RCDATA "../app/logo.png"
+// 应用图标的原始 ICO 字节：玻璃标题栏用 lg::IconImage 画彩色图标。
+2 RCDATA "../app/app.ico"
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION LPDF_SETUP_VERSION_NUM
+ PRODUCTVERSION LPDF_SETUP_VERSION_NUM
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "080404b0"
+  BEGIN
+   VALUE "CompanyName", "LumenPDF"
+   VALUE "FileDescription", "LumenPDF 安装程序"
+   VALUE "FileVersion", LPDF_SETUP_VERSION
+   VALUE "InternalName", "LumenPDFSetup"
+   VALUE "OriginalFilename", "LumenPDFSetup.exe"
+   VALUE "ProductName", "LumenPDF"
+   VALUE "ProductVersion", LPDF_SETUP_VERSION
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x0804, 1200
+ END
+END

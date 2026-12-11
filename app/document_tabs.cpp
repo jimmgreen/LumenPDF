@@ -1,14 +1,13 @@
 #include "application.h"
 #include "ui.h"
 #include "app_log.h"
-#include <lumen/Menu.h>
-#include <lumen/Dialog.h>
-#include <lumen/TitleBar.h>
+#include "menu_spec.h"
+#include "dialog_spec.h"
 #include <algorithm>
 #include <fstream>
 #include <cstring>
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 uint64_t TabId(std::wstring_view value){try{return std::stoull(std::wstring(value));}catch(...){return 0;}}
 void CopyText(HWND owner,const std::wstring& text){
@@ -33,7 +32,7 @@ void Application::CaptureDocument(){
     s.back=back_;s.forward=forward_;
 }
 bool Application::BeginDocument(){
-    if(busy_||window_.DialogActive()||textEditor_.Active())return false;
+    if(busy_||DialogActive()||textEditor_.Active())return false;
     if(activeDocument_&&!loaded_)return true;
     if(documents_.size()>=64){Fail(L"最多同时打开 64 个标签页，请先关闭部分文件。");return false;}
     SavePosition();CaptureDocument();SaveReferencePosition();
@@ -45,8 +44,8 @@ bool Application::BeginDocument(){
     info_={};annotations_.clear();source_.clear();recoveryFile_=s->recovery;restoredFile_.clear();preview_.reset();previewFiles_=0;
     page_=0;annotation_=-1;hit_=-1;loaded_=false;home_=false;pendingSelect_.reset();back_.clear();forward_.clear();hits_.clear();lastQuery_.clear();search_->Text(L"");
     annotRows_.clear();allAnnotRows_.clear();annotList_->ItemCount(0,false);annotRowsGeneration_=~uint64_t{};annotRowsLoading_=false;
-    searchResults_->ItemCount(0,false);name_->Text(s->title);canvas_->HideAnnotations(false);thumbs_->HideAnnotations(false);canvas_->HandTool(false);
-    syncingTabs_=true;documentTabs_->AddTab(TabItem{.id=std::to_wstring(s->id),.title=s->title,.closable=true});documentTabs_->SelectedId(std::to_wstring(s->id));syncingTabs_=false;
+    searchResults_->ItemCount(0,false);name_->Text(s->title);canvas_->HideAnnotations(false);thumbs_->HideAnnotations(false);canvas_->HandTool(true);   // 新标签页回到默认抓手
+    syncingTabs_=true;documentTabs_->AddTab({.id=std::to_wstring(s->id),.title=s->title});documentTabs_->SelectedId(std::to_wstring(s->id));syncingTabs_=false;
     switchingDocuments_=false;Refresh({}, {},0);Mode(0);SetBusy(false);return true;
 }
 void Application::NewDocument(){
@@ -55,7 +54,7 @@ void Application::NewDocument(){
     Task(L"创建文档",[](Engine& e,const Cancel&){e.document.New();e.open=true;},[this]{name_->Text(L"未命名.pdf");home_=false;Mode(0);canvas_->FitPage();UpdateTitle();});
 }
 void Application::ActivateDocument(uint64_t id){
-    if(busy_||window_.DialogActive())return;
+    if(busy_||DialogActive())return;
     auto target=FindDocument(id);if(!target)return;
     if(activeDocument_==target){home_=false;Mode(mode_==3?0:mode_);return;}
     EndOpening();
@@ -80,7 +79,7 @@ void Application::ActivateDocument(uint64_t id){
     switchingDocuments_=false;Page(s.page,false);SetBusy(false,ContextHint());UpdateTitle();ShowPlaceholder(true);if(splitMode_)LoadReference();
 }
 void Application::CycleDocument(int direction){
-    if(busy_||window_.DialogActive()||!documentTabs_->TabCount())return;
+    if(busy_||DialogActive()||!documentTabs_->TabCount())return;
     const int count=static_cast<int>(documentTabs_->TabCount());const int next=(documentTabs_->SelectedIndex()+direction+count)%count;
     ActivateDocument(TabId(documentTabs_->Tab(static_cast<size_t>(next)).id));
 }
@@ -88,14 +87,14 @@ void Application::SyncDocumentTabs(){
     if(!documentTabs_)return;
     if(activeDocument_){activeDocument_->title=name_->Text();activeDocument_->source=source_;activeDocument_->info=info_;activeDocument_->preview=preview_;activeDocument_->previewFiles=previewFiles_;}
     for(const auto& doc:documents_)documentTabs_->Title(std::to_wstring(doc->id),(doc->info.dirty?L"● ":L"")+doc->title);
-    documentBar_->Visible(!documents_.empty()&&!presenting_);documentTabs_->Enabled(!busy_);splitButton_->Enabled(!busy_&&loaded_);
+    documentBar_->Visible(!documents_.empty()&&!presenting_);frameSpacer_->Visible(!documentBar_->Visible());documentTabs_->Enabled(!busy_);splitButton_->Enabled(!busy_&&loaded_);
     // v3：标签显示在标题栏里时，标题栏不再重复文件名（只留一个空格：空标题会画出 LUMEN 占位字）；任务栏 / Alt+Tab 仍用完整窗口标题。
-    if(auto* bar=window_.TitleBar()){const std::wstring want=documentBar_->Visible()?std::wstring(L" "):windowTitle_;if(bar->Title()!=want)bar->Title(want);}
+    if(frame_){std::wstring want=documentBar_->Visible()?std::wstring(L"LumenPDF"):windowTitle_;if(want!=frameTitle_){frameTitle_=want;frame_->Title(want);}}
     primaryCaption_->Text(L"正在编辑："+(loaded_?name_->Text():std::wstring{}));primaryCaption_->Visible(splitMode_!=0);
     if(referenceTools_)referenceTools_->Enabled(!busy_);
 }
 void Application::CloseDocument(uint64_t id){
-    if(busy_||window_.DialogActive())return;if(!FindDocument(id))return;
+    if(busy_||DialogActive())return;if(!FindDocument(id))return;
     if(textEditor_.Active()){FinishText(true,[this,id]{CloseDocument(id);});return;}
     ActivateDocument(id);if(!activeDocument_||activeDocument_->id!=id)return;
     if(aloud_.active&&aloud_.document==id)StopReading(true);
@@ -123,7 +122,7 @@ void Application::DropDocument(uint64_t id){
     SyncDocumentTabs();
 }
 void Application::ConfirmWorkspaceExit(){
-    if(busy_||window_.DialogActive())return;CaptureDocument();std::vector<uint64_t> ids;for(const auto& doc:documents_)ids.push_back(doc->id);ConfirmWorkspaceExitAt(std::move(ids),0);
+    if(busy_||DialogActive())return;CaptureDocument();std::vector<uint64_t> ids;for(const auto& doc:documents_)ids.push_back(doc->id);ConfirmWorkspaceExitAt(std::move(ids),0);
 }
 void Application::ConfirmWorkspaceExitAt(std::vector<uint64_t> ids,size_t index){
     if(index>=ids.size()){closing_=true;window_.Close();return;}
@@ -138,7 +137,7 @@ void Application::DrainOpenFiles(){
     if(openDrainScheduled_||pendingOpen_.empty()||closing_)return;
     openDrainScheduled_=true;window_.SetTimeout(.12f,[this]{
         openDrainScheduled_=false;if(pendingOpen_.empty()||closing_)return;
-        if(!busy_&&!window_.DialogActive()&&!textEditor_.Active()){auto path=std::move(pendingOpen_.front());pendingOpen_.pop_front();Open(path);}
+        if(!busy_&&!DialogActive()&&!textEditor_.Active()){auto path=std::move(pendingOpen_.front());pendingOpen_.pop_front();Open(path);}
         DrainOpenFiles();
     });
 }
@@ -148,7 +147,7 @@ void Application::SaveReferencePosition(){
         if(!doc->source.empty()){ReadingPosition p;p.path=doc->source;p.page=doc->view.page;p.offset=doc->view.offset;p.fit=static_cast<int>(doc->view.fit);p.zoom=doc->view.zoom;p.saved=UnixNow();positions_.Remember(std::move(p));}}
 }
 void Application::SetSplit(int mode,uint64_t reference){
-    if(busy_||window_.DialogActive())return;
+    if(busy_||DialogActive())return;
     if(textEditor_.Active()){FinishText(true,[this,mode,reference]{SetSplit(mode,reference);});return;}
     SaveReferencePosition();mode=std::clamp(mode,0,2);
     if(mode&&documents_.size()<2){auto files=Pick(false);if(files.empty())return;pendingSplitMode_=mode;OpenFiles(std::move(files));return;}
@@ -170,12 +169,12 @@ void Application::ShowSplitMenu(){
     menu.AddItem(L"上下分屏",[this]{SetSplit(2);}).Checked(splitMode_==2);
     menu.AddItem(L"恢复均分",[this]{splitBody_->Equalize();}).Disabled(!splitMode_);
     menu.AddItem(L"选择对照文件…",[this]{ChooseReference();}).Disabled(!splitMode_);
-    menu.PopupTo(*splitButton_);
+    menus_.Open(menu,*splitButton_);
 }
 void Application::ChooseReference(){
     if(busy_)return;Menu menu;
     for(const auto& doc:documents_)if(doc!=activeDocument_&&!doc->info.pages.empty())menu.AddItem((doc->info.dirty?L"● ":L"")+doc->title,[this,id=doc->id]{SetSplit(splitMode_?splitMode_:1,id);}).Checked(doc->id==referenceId_);
-    menu.AddSeparator();menu.AddItem(L"打开另一文件…",[this]{auto paths=Pick(false);if(!paths.empty()){pendingSplitMode_=splitMode_?splitMode_:1;OpenFiles(std::move(paths));}});menu.PopupTo(*referenceTitle_);
+    menu.AddSeparator();menu.AddItem(L"打开另一文件…",[this]{auto paths=Pick(false);if(!paths.empty()){pendingSplitMode_=splitMode_?splitMode_:1;OpenFiles(std::move(paths));}});menus_.Open(menu,*referenceTitle_);
 }
 void Application::LoadReference(bool preserve){
     if(!splitMode_)return;auto doc=FindDocument(referenceId_);if(!doc||doc==activeDocument_)return;
@@ -203,7 +202,7 @@ void Application::WireReference(){
         },false);
     };
     c->copy_selection=[this](auto selection){CopyReference(selection);};
-    c->context_menu=[this](lumen::Point point){Menu menu;menu.AddItem(L"复制对照窗格所选文字",[this]{CopyReference(referenceCanvas_->Selected());}).Disabled(!referenceCanvas_->HasTextSelection());menu.AddItem(L"交换窗格，编辑此文档",[this]{ActivateDocument(referenceId_);}).Disabled(busy_);menu.Popup(window_,point);};
+    c->context_menu=[this](lg::Point point){Menu menu;menu.AddItem(L"复制对照窗格所选文字",[this]{CopyReference(referenceCanvas_->Selected());}).Disabled(!referenceCanvas_->HasTextSelection());menu.AddItem(L"交换窗格，编辑此文档",[this]{ActivateDocument(referenceId_);}).Disabled(busy_);menus_.Open(menu,point);};
     c->files_dropped=[this](std::vector<fs::path> paths){pendingSplitMode_=splitMode_?splitMode_:1;OpenFiles(std::move(paths));};
     c->request_links=[this,c,alive,post,generation](int page,uint64_t gen){auto doc=FindDocument(referenceId_);if(!doc)return;doc->worker->Submit([c,alive,post,generation,page,gen](Engine& e){if(!alive->load()||generation->load()!=gen||!e.open)return;try{auto links=e.document.Links(page);post.Post([c,alive,generation,page,gen,links=std::move(links)]()mutable{if(alive->load()&&generation->load()==gen)c->AcceptLinks(page,gen,std::move(links));});}catch(...){}},false);};
     c->activate_link=[this](const Link& link){if(link.External())FollowLink(link);else referenceCanvas_->GoToPoint(link.page,link.targetY);};
@@ -225,14 +224,14 @@ void Application::WorkspaceSmokeTick(){
     auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
     try{
         if(++workspaceSmokeTicks_>650)throw std::runtime_error("workspace test timed out");
-        if(workspaceSmokeStage_==16)report<<"tick16 busy="<<busy_<<" closing="<<closing_<<" dialog="<<window_.DialogActive()<<" status="<<Utf8(status_->Text())<<"\n"<<std::flush;
+        if(workspaceSmokeStage_==16)report<<"tick16 busy="<<busy_<<" closing="<<closing_<<" dialog="<<DialogActive()<<" status="<<Utf8(status_->Text())<<"\n"<<std::flush;
         if(busy_)return;
         // 对话框关闭动画期间 DialogActive() 仍为真；关闭对话框后的阶段先等动画结束（最多约 1.8 s）再判定。
         static int settleTicks=0;static int settleStage=-1;
         if(settleStage!=workspaceSmokeStage_){settleStage=workspaceSmokeStage_;settleTicks=0;}
         const bool afterDialogClose=workspaceSmokeStage_==11||workspaceSmokeStage_==17||workspaceSmokeStage_==19||workspaceSmokeStage_==21||workspaceSmokeStage_==26;
-        if(afterDialogClose&&window_.DialogActive()&&++settleTicks<12)return;
-        if(window_.DialogActive()&&workspaceSmokeStage_!=10&&workspaceSmokeStage_!=16&&workspaceSmokeStage_!=18&&workspaceSmokeStage_!=20&&workspaceSmokeStage_!=25)throw std::runtime_error("unexpected dialog / task failure");
+        if(afterDialogClose&&DialogActive()&&++settleTicks<12)return;
+        if(DialogActive()&&workspaceSmokeStage_!=10&&workspaceSmokeStage_!=16&&workspaceSmokeStage_!=18&&workspaceSmokeStage_!=20&&workspaceSmokeStage_!=25)throw std::runtime_error("unexpected dialog / task failure");
         switch(workspaceSmokeStage_){
         case 0:
             if(!loaded_)return;
@@ -275,9 +274,9 @@ void Application::WorkspaceSmokeTick(){
         case 8:check(activeDocument_->id==smokeDocumentA_,"reorder keeps active identity");CycleDocument(1);break;
         case 9:check(activeDocument_->id==smokeDocumentB_,"cycle follows visual tab order");CloseDocument(smokeDocumentB_);break;
         case 10:
-            check(window_.DialogActive()&&documents_.size()==2,"dirty close asks before removing tab");window_.CloseDialog();break;
+            check(DialogActive()&&documents_.size()==2,"dirty close asks before removing tab");CloseDialog();break;
         case 11:
-            check(!window_.DialogActive()&&documents_.size()==2&&info_.dirty,"cancel close preserves dirty document");
+            check(!DialogActive()&&documents_.size()==2&&info_.dirty,"cancel close preserves dirty document");
             source_=out/L"B.pdf";Save(false);break;
         case 12:
             check(fs::exists(out/L"B.pdf")&&!info_.dirty,"save belongs to active tab");CloseDocument(smokeDocumentB_);break;
@@ -288,20 +287,20 @@ void Application::WorkspaceSmokeTick(){
             check(documents_.size()==2&&source_.empty()&&info_.pages.size()==1,"new blank document is separate tab");
             Task(L"测试空白标签",[](Engine& e,const Cancel&){e.document.AddAnnotation(0,Tool::Note,{20,20,24,24},L"workspace-C");});break;
         case 15:
-            report<<"exit-before active="<<activeDocument_->id<<" dirty="<<info_.dirty<<" busy="<<busy_<<" dialog="<<window_.DialogActive()<<" docs="<<documents_.size()<<"\n"<<std::flush;
+            report<<"exit-before active="<<activeDocument_->id<<" dirty="<<info_.dirty<<" busy="<<busy_<<" dialog="<<DialogActive()<<" docs="<<documents_.size()<<"\n"<<std::flush;
             for(const auto& doc:documents_)report<<"session "<<doc->id<<" dirty="<<doc->info.dirty<<" pages="<<doc->info.pages.size()<<"\n"<<std::flush;
             ConfirmWorkspaceExit();
-            report<<"exit-after active="<<activeDocument_->id<<" dirty="<<info_.dirty<<" closing="<<closing_<<" dialog="<<window_.DialogActive()<<" docs="<<documents_.size()<<"\n"<<std::flush;break;
+            report<<"exit-after active="<<activeDocument_->id<<" dirty="<<info_.dirty<<" closing="<<closing_<<" dialog="<<DialogActive()<<" docs="<<documents_.size()<<"\n"<<std::flush;break;
         case 16:
-            report<<"exit-check dirty="<<info_.dirty<<" closing="<<closing_<<" dialog="<<window_.DialogActive()<<" docs="<<documents_.size()<<"\n"<<std::flush;
-            check(window_.DialogActive()&&!closing_&&documents_.size()==2,"window exit guards inactive dirty tabs");window_.CloseDialog();break;
+            report<<"exit-check dirty="<<info_.dirty<<" closing="<<closing_<<" dialog="<<DialogActive()<<" docs="<<documents_.size()<<"\n"<<std::flush;
+            check(DialogActive()&&!closing_&&documents_.size()==2,"window exit guards inactive dirty tabs");CloseDialog();break;
         case 17:
             check(!closing_&&documents_.size()==2,"cancel exit leaves every tab open");Open(fixtures/L"workspace-does-not-exist.pdf");break;
         case 18:
-            check(window_.DialogActive()&&documents_.size()==2&&activeDocument_&&activeDocument_->id==smokeDocumentA_,"failed open returns to original tab");window_.CloseDialog();break;
+            check(DialogActive()&&documents_.size()==2&&activeDocument_&&activeDocument_->id==smokeDocumentA_,"failed open returns to original tab");CloseDialog();break;
         case 19:Open(fixtures/L"password.pdf");break;
         case 20:
-            check(window_.DialogActive()&&documents_.size()==3,"password prompt isolates new document");window_.CloseDialog();break;
+            check(DialogActive()&&documents_.size()==3,"password prompt isolates new document");CloseDialog();break;
         case 21:
             check(documents_.size()==2&&activeDocument_&&activeDocument_->id==smokeDocumentA_,"password cancel preserves other tabs");
             check(ReadBytes(fixtures/L"links.pdf")==originalA&&ReadBytes(fixtures/L"forms-mixed.pdf")==originalB,"input PDFs unchanged");
@@ -318,7 +317,7 @@ void Application::WorkspaceSmokeTick(){
         case 24:
             check(info_.dirty&&info_.canUndo,"new tab retains edits before failed save");fs::create_directories(out/L"blocked.pdf");source_=out/L"blocked.pdf";Save(false);break;
         case 25:
-            check(window_.DialogActive()&&info_.dirty&&info_.canUndo&&documents_.size()==2,"failed save preserves dirty state and history");window_.CloseDialog();source_.clear();break;
+            check(DialogActive()&&info_.dirty&&info_.canUndo&&documents_.size()==2,"failed save preserves dirty state and history");CloseDialog();source_.clear();break;
         case 26:
             check(ReadBytes(fixtures/L"links.pdf")==originalA&&ReadBytes(fixtures/L"forms-mixed.pdf")==originalB,"input PDFs unchanged after failure tests");
             report<<"PASS: independent documents, dirty state, undo/redo, view/query, reorder, close/cancel/save, both split orientations/geometry, failed save, pane swap, per-tab backups, exit cancel, failed/password open.\n";report.flush();

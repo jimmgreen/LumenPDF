@@ -580,6 +580,26 @@ std::vector<int> LumenTextLayer(fz_context* ctx,pdf_page* page){
 }
 namespace {
 using DisplayList = Held<fz_display_list,fz_drop_display_list>;
+
+Bitmap NewRasterBitmap(fz_irect box,unsigned char background,const char* limitError){
+    constexpr int maxPixels=20000000;
+    const auto width=static_cast<int64_t>(box.x1)-box.x0;
+    const auto height=static_cast<int64_t>(box.y1)-box.y0;
+    if(width<=0||height<=0||width>maxPixels/height)throw std::runtime_error(limitError);
+    Bitmap bitmap;
+    bitmap.width=static_cast<int>(width);
+    bitmap.height=static_cast<int>(height);
+    bitmap.stride=bitmap.width*4;
+    bitmap.bgra.assign(static_cast<size_t>(bitmap.stride)*bitmap.height,background);
+    return bitmap;
+}
+
+// MuPDF borrows the Bitmap samples. The pixmap and its draw device must be
+// destroyed before the Bitmap's storage is released.
+Pixmap BorrowRasterPixmap(fz_context* ctx,fz_irect box,Bitmap& bitmap){
+    return Pixmap(ctx,Call(ctx,[&]{return fz_new_pixmap_with_bbox_and_data(ctx,fz_device_bgr(ctx),box,nullptr,1,bitmap.bgra.data());}));
+}
+
 // Record one page variant into a display list. Only the list device is driven here;
 // replay rasterizes each tile. Mirrors the previous direct-draw paths exactly.
 void RecordPage(fz_context* ctx,pdf_page* page,fz_device* device,int hiddenAnnotation,const std::vector<int>& uiText,fz_cookie* cookie){
@@ -629,16 +649,12 @@ Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hidd
     const fz_rect region=clip?fz_intersect_rect(entry.bounds,Native(*clip)):entry.bounds;
     const auto matrix=fz_scale(scale,scale);
     const auto box=fz_round_rect(fz_transform_rect(region,matrix));
-    if(box.x1<=box.x0||box.y1<=box.y0||static_cast<int64_t>(box.x1-box.x0)*(box.y1-box.y0)>20000000)
-        throw std::runtime_error("Render region exceeds bitmap limit");
-    Pixmap pix(d.ctx,Call(d.ctx,[&]{return fz_new_pixmap_with_bbox(d.ctx,fz_device_bgr(d.ctx),box,nullptr,1);}));
-    Call(d.ctx,[&]{fz_clear_pixmap_with_value(d.ctx,pix.get(),255);});
+    Bitmap result=NewRasterBitmap(box,255,"Render region exceeds bitmap limit");
+    Pixmap pix=BorrowRasterPixmap(d.ctx,box,result);
     Device device(d.ctx,Call(d.ctx,[&]{return fz_new_draw_device(d.ctx,fz_identity,pix.get());}));
     fz_cookie cookie{};
     d.RunAbortable(cookie,[&]{Call(d.ctx,[&]{fz_run_display_list(d.ctx,entry.list,device.get(),matrix,fz_transform_rect(region,matrix),&cookie);fz_close_device(d.ctx,device.get());});});
     if(cookie.errors)throw std::runtime_error("PDF page could not be rendered completely");
-    Bitmap result;result.width=pix.p->w;result.height=pix.p->h;result.stride=pix.p->stride;
-    result.bgra.assign(pix.p->samples,pix.p->samples+static_cast<size_t>(result.stride)*result.height);
     return result;
 }
 bool Document::SlowAnnotations(int page){auto& d=*impl_;d.Require();return d.SlowAnnotations(page);}
@@ -650,18 +666,14 @@ Sprite Document::RenderAnnotation(int number,int id,float scale){
     const auto region=fz_expand_rect(Call(d.ctx,[&]{return pdf_bound_annot(d.ctx,annot);}),2);
     const auto matrix=fz_scale(scale,scale);
     const auto box=fz_round_rect(fz_transform_rect(region,matrix));
-    if(box.x1<=box.x0||box.y1<=box.y0||static_cast<int64_t>(box.x1-box.x0)*(box.y1-box.y0)>20000000)
-        throw std::runtime_error("Annotation region exceeds bitmap limit");
-    Pixmap pix(d.ctx,Call(d.ctx,[&]{return fz_new_pixmap_with_bbox(d.ctx,fz_device_bgr(d.ctx),box,nullptr,1);}));
-    Call(d.ctx,[&]{fz_clear_pixmap(d.ctx,pix.get());});
+    Sprite sprite;
+    sprite.pixels=NewRasterBitmap(box,0,"Annotation region exceeds bitmap limit");
+    sprite.bounds={box.x0/scale,box.y0/scale,sprite.pixels.width/scale,sprite.pixels.height/scale};
+    Pixmap pix=BorrowRasterPixmap(d.ctx,box,sprite.pixels);
     Device device(d.ctx,Call(d.ctx,[&]{return fz_new_draw_device(d.ctx,fz_identity,pix.get());}));
     fz_cookie cookie{};
     Call(d.ctx,[&]{pdf_run_annot(d.ctx,annot,device.get(),matrix,&cookie);fz_close_device(d.ctx,device.get());});
     if(cookie.errors)throw std::runtime_error("Annotation could not be rendered completely");
-    Sprite sprite;
-    sprite.bounds={box.x0/scale,box.y0/scale,(box.x1-box.x0)/scale,(box.y1-box.y0)/scale};
-    sprite.pixels.width=pix.p->w;sprite.pixels.height=pix.p->h;sprite.pixels.stride=pix.p->stride;
-    sprite.pixels.bgra.assign(pix.p->samples,pix.p->samples+static_cast<size_t>(sprite.pixels.stride)*sprite.pixels.height);
     return sprite;
 }
 namespace {
@@ -686,6 +698,11 @@ void SetStyle(fz_context* ctx,pdf_annot* a,Tool tool,const AnnotationStyle& styl
             if(style.dashed){pdf_add_annot_border_dash_item(ctx,a,4);pdf_add_annot_border_dash_item(ctx,a,3);}
         }
         if(IsBoxShape(tool))pdf_set_annot_interior_color(ctx,a,style.filled?3:0,fill);
+        if(IsBoxShape(tool)&&pdf_annot_has_border_effect(ctx,a)&&(style.cloudy||pdf_annot_border_effect(ctx,a)!=PDF_BORDER_EFFECT_NONE)){   // 普通矩形不写 /BE
+            // 云线：强度 1（PDF 规范 0–2），线宽沿用边框；虚线与云线不同时生效。
+            pdf_set_annot_border_effect(ctx,a,style.cloudy?PDF_BORDER_EFFECT_CLOUDY:PDF_BORDER_EFFECT_NONE);
+            if(style.cloudy)pdf_set_annot_border_effect_intensity(ctx,a,1.0f);
+        }
         if(IsLineTool(tool)){
             // 直线始终无端点；箭头按样式设置端点。
             const auto start=tool==Tool::Line?PDF_ANNOT_LE_NONE:static_cast<pdf_line_ending>(style.startEnding);
@@ -834,6 +851,7 @@ std::vector<Annotation> Document::Annotations(int number){
             value.style.lineWidth=Call(d.ctx,[&]{return pdf_annot_border_width(d.ctx,a);});
             value.style.dashed=Call(d.ctx,[&]{return pdf_annot_border_style(d.ctx,a);})==PDF_BORDER_STYLE_DASHED;
         }
+        if(IsBoxShape(value.type))value.style.cloudy=Call(d.ctx,[&]{return pdf_annot_has_border_effect(d.ctx,a)&&pdf_annot_border_effect(d.ctx,a)==PDF_BORDER_EFFECT_CLOUDY;});
         if(IsBoxShape(value.type)){Call(d.ctx,[&]{pdf_annot_interior_color(d.ctx,a,&n,color);});value.style.filled=n>0;value.style.fillColor=Rgb(n,color,value.style.fillColor);}
         if(IsLineTool(value.type)){
             fz_point p{},q{};pdf_line_ending start{},end{};
@@ -2128,7 +2146,6 @@ void Document::Merge(const std::vector<MergeInput>& inputs,const fs::path& outpu
     report(ProgressStage::Complete,NoProgressFile);
 }
 }
-
 
 
 

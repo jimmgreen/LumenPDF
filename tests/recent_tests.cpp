@@ -6,7 +6,7 @@
 #include "app/app_log.h"
 #include <fstream>
 #include <cmath>
-#include <lumen/App.h>
+#include <lg/Window.h>
 #include <windows.h>
 #include <ctime>
 #include <iostream>
@@ -169,6 +169,8 @@ int main(){
             Check(d.sidebarWidth==260&&d.sidebarTab==0&&!d.paged&&!d.autoReload,"reading settings defaults");
             AppSettings s;s.tone=2;s.layout=1;s.defaultFit=1;s.restorePosition=false;s.externalNewWindow=true;s.logging=false;s.exportDpi=300;s.askedDefault=true;
             s.sidebarWidth=333;s.sidebarTab=2;s.paged=true;s.autoReload=true;s.dockSide=3;
+            s.headerHidden=true;s.propsHidden=true;s.rightMouseNav=true;
+            Check(!d.headerHidden&&!d.propsHidden&&!d.rightMouseNav,"chrome and mouse settings defaults");
             Check(AppSettings::Parse(s.Serialize())==s,"settings round trip");
             const auto clamped=AppSettings::Parse("sidebar_width=5000\nsidebar_tab=9\npaged=7\n");
             Check(clamped.sidebarWidth==600&&clamped.sidebarTab==3&&clamped.paged,"reading settings clamped");
@@ -191,7 +193,7 @@ int main(){
             log::Init({});log::Error(L"disabled");
             Check(fs::file_size(dir/L"logs/lumenpdf.log")<1024,"disabled log writes nothing");
         }
-        lumen::App app;RecentViewTestAccess::Run(dir);
+        lg::App app;RecentViewTestAccess::Run(dir);
         fs::remove_all(dir,error);
         std::cout<<"PASS recent files store, grouping and home view: "<<recentAssertions<<" assertions\n";
     }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}

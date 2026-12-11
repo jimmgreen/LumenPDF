@@ -201,6 +201,9 @@ int main(int argc, char** argv) {
     WriteAll(output / "installed" / "unins000.exe", "x");
     fs::create_directories(output / "portable");
     Check(DetectInstallKind(output / "installed") == InstallKind::Installer && DetectInstallKind(output / "portable") == InstallKind::Portable, "安装版 / 便携版判断");
+    fs::create_directories(output / "installed-new");
+    WriteAll(output / "installed-new" / "uninstall.exe", "x");   // 自写安装程序留下的卸载程序
+    Check(DetectInstallKind(output / "installed-new") == InstallKind::Installer, "自写安装程序的安装版判断");
 
     // ---- 便携版替换：成功 ----
     const fs::path staged = output / "staged", target = output / "target";

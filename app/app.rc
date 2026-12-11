@@ -1,15 +1,20 @@
 #pragma code_page(65001)
 #include <windows.h>
 1 ICON "app.ico"
-// 关联 .pdf 后资源管理器中的文档图标（注册表 DefaultIcon 用 ",-3" 引用）。由 scripts/make_file_icon.py 生成。
+// 关联 .pdf 后资源管理器中的文档图标（注册表 DefaultIcon 用 ",-3" 引用）。由 scripts/icons/make_icons.py 生成。
 3 ICON "pdf_file.ico"
-// 同一图标的原始 ICO 字节：自绘标题栏据此绘制图标（任务栏图标取自上面的 ICON 资源）。
+// 同一图标的原始 ICO 字节：玻璃标题栏、文档标签、文件列表用 lg::IconImage 画彩色图标（任务栏图标取自上面的 ICON 资源）。
 2 RCDATA "app.ico"
+4 RCDATA "pdf_file.ico"
 // 主页品牌标志（256px PNG）。
 3 RCDATA "logo.png"
+// 内置界面背景（backgrounds.cpp 的 kBuiltins 按编号读取；1376×768 JPG，玻璃宿主 cover 铺满）。
+101 RCDATA "backgrounds/dunes.jpg"
+102 RCDATA "backgrounds/mountains.jpg"
+103 RCDATA "backgrounds/leaves.jpg"
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,4,0,0
- PRODUCTVERSION 0,4,0,0
+ FILEVERSION 0,5,0,0
+ PRODUCTVERSION 0,5,0,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -19,11 +24,11 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "LumenPDF"
    VALUE "FileDescription", "LumenPDF 轻量 PDF 阅读与整理"
-   VALUE "FileVersion", "0.4.0"
+   VALUE "FileVersion", "0.5.0"
    VALUE "InternalName", "LumenPDF"
    VALUE "OriginalFilename", "LumenPDF.exe"
    VALUE "ProductName", "LumenPDF"
-   VALUE "ProductVersion", "0.4.0"
+   VALUE "ProductVersion", "0.5.0"
   END
  END
  BLOCK "VarFileInfo"
@@ -31,4 +36,3 @@ BEGIN
   VALUE "Translation", 0x0804, 1200
  END
 END
-

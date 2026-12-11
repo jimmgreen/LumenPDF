@@ -5,8 +5,8 @@
 #include "app_log.h"
 #include "text_layout.h"
 #include "core/signature.h"
-#include <lumen/Dialog.h>
-#include <lumen/Menu.h>
+#include "dialog_spec.h"
+#include "menu_spec.h"
 #include <wrl/client.h>
 #include <d2d1_1.h>
 #include <shlobj.h>
@@ -15,7 +15,7 @@
 #include <ctime>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 constexpr uint32_t InkColors[]{0x1f1f1f,0x1f4fbf,0xc62828};
 constexpr const wchar_t* InkNames[]{L"黑色",L"蓝色",L"红色"};
@@ -44,33 +44,33 @@ protected:
         for(const auto& s:strokes){
             if(s.empty())continue;
             if(s.size()==1){p.FillRoundedRect({absolute_.x+s[0].x-PadPen/2,absolute_.y+s[0].y-PadPen/2,PadPen,PadPen},PadPen/2,ink);continue;}
-            std::vector<lumen::Point> pts;pts.reserve(s.size());
+            std::vector<lg::Point> pts;pts.reserve(s.size());
             for(auto q:s)pts.push_back({absolute_.x+q.x,absolute_.y+q.y});
             p.StrokeOpenPolyline(pts.data(),static_cast<int>(pts.size()),ink,PadPen);
         }
         p.PopClip();
     }
-    void OnMouseDown(lumen::Point local,uint32_t)override{
+    void OnMouseDown(lg::Point local,uint32_t)override{
         strokes.push_back({Clamp(local)});drawing_=true;Invalidate();
     }
-    void OnMouseMove(lumen::Point local,uint32_t buttons)override{
+    void OnMouseMove(lg::Point local,uint32_t buttons)override{
         if(!drawing_)return;
         if(!buttons){Finish();return;}
         auto& s=strokes.back();const auto q=Clamp(local);
         if(std::hypot(q.x-s.back().x,q.y-s.back().y)>=.8f){s.push_back(q);Invalidate();}
     }
-    void OnMouseUp(lumen::Point local,uint32_t)override{
+    void OnMouseUp(lg::Point local,uint32_t)override{
         if(!drawing_)return;
         auto& s=strokes.back();const auto q=Clamp(local);
         if(std::hypot(q.x-s.back().x,q.y-s.back().y)>=.3f)s.push_back(q);
         Finish();
     }
     bool PrefersDragOverPan()const noexcept override{return true;}
-    CursorShape CursorAt(lumen::Point)const override{return CursorShape::Cross;}
+    CursorShape CursorAt(lg::Point)const override{return CursorShape::Cross;}
     std::wstring AutomationName()const override{return L"签名板";}
 private:
     bool drawing_{};
-    lpdf::Point Clamp(lumen::Point q)const{return {std::clamp(q.x,0.0f,absolute_.w),std::clamp(q.y,0.0f,absolute_.h)};}
+    lpdf::Point Clamp(lg::Point q)const{return {std::clamp(q.x,0.0f,absolute_.w),std::clamp(q.y,0.0f,absolute_.h)};}
     void Finish(){drawing_=false;Invalidate();if(changed)changed();}
 };
 
@@ -104,7 +104,7 @@ private:
 
 Row& InkRow(Panel& parent,std::function<void(uint32_t)> pick){
     auto& row=parent.Add<Row>();row.Spacing(6);row.AlignCross(CrossAlign::Center);
-    row.Add<Label>(L"颜色",TextRole::Caption).Secondary(true).MinSize({36,30});
+    row.Add<ui::TextLabel>(L"颜色",TextRole::Caption).Secondary(true).MinSize({36,30});
     auto swatches=std::make_shared<std::vector<ui::ColorSwatch*>>();
     for(size_t i=0;i<std::size(InkColors);++i){
         auto& s=row.Add<ui::ColorSwatch>(InkColors[i]);s.AccessibleName(InkNames[i]).ToolTip(InkNames[i]);
@@ -162,23 +162,23 @@ void Application::SignatureMenu(){
         try{
             const auto b=LoadSignaturePng(e.file);
             Placement p;p.kind=Placement::Signature;p.file=e.file;p.width=b.width;p.height=b.height;ArmPlacement(std::move(p));
-        }catch(const std::exception&){window_.Alert(L"签名文件无法读取",L"该签名文件可能已损坏或被删除，请在“管理签名”中删除后重新创建。");}
+        }catch(const std::exception&){Alert(L"签名文件无法读取",L"该签名文件可能已损坏或被删除，请在“管理签名”中删除后重新创建。");}
     }).Glyph(ui::Sign);
     menu.AddSeparator();
     const bool full=entries.size()>=MaxSignatures;
     menu.AddItem(L"手写新签名…",[this]{DrawSignature();}).Disabled(full).Glyph(ui::Ink);
     menu.AddItem(L"输入文字签名…",[this]{TypeSignature();}).Disabled(full).Glyph(ui::Text);
-    menu.AddItem(L"从图片导入签名…",[this]{ImportSignature();}).Disabled(full).Glyph(icon::kImage);
-    menu.AddItem(L"管理签名…",[this]{ManageSignatures();}).Disabled(entries.empty()).Glyph(icon::kSettings);
+    menu.AddItem(L"从图片导入签名…",[this]{ImportSignature();}).Disabled(full).Glyph(glyph::kImage);
+    menu.AddItem(L"管理签名…",[this]{ManageSignatures();}).Disabled(entries.empty()).Glyph(glyph::kSettings);
     menu.AddSeparator();
     menu.AddHeader(L"快速填写");
     for(bool chinese:{false,true}){
         const auto text=Today(chinese);
-        menu.AddItem(L"今天日期  "+text,[this,text]{Placement p;p.kind=Placement::Date;p.text=text;ArmPlacement(std::move(p));}).Glyph(icon::kCalendar);
+        menu.AddItem(L"今天日期  "+text,[this,text]{Placement p;p.kind=Placement::Date;p.text=text;ArmPlacement(std::move(p));}).Glyph(glyph::kCalendar);
     }
-    menu.AddItem(L"对勾 ✓",[this]{Placement p;p.kind=Placement::Check;ArmPlacement(std::move(p));}).Glyph(icon::kCheckMark);
-    menu.AddItem(L"叉号 ✗",[this]{Placement p;p.kind=Placement::Cross;ArmPlacement(std::move(p));}).Glyph(icon::kClose);
-    menu.PopupTo(*signButton_);
+    menu.AddItem(L"对勾 ✓",[this]{Placement p;p.kind=Placement::Check;ArmPlacement(std::move(p));}).Glyph(glyph::kCheckMark);
+    menu.AddItem(L"叉号 ✗",[this]{Placement p;p.kind=Placement::Cross;ArmPlacement(std::move(p));}).Glyph(glyph::kClose);
+    menus_.Open(menu,*signButton_);
 }
 
 void Application::ArmPlacement(Placement placement){
@@ -227,7 +227,7 @@ bool Application::PlacePending(int p,Rect r){
         a.opacity=toolOpacities_[static_cast<size_t>(Tool::Text)];a.textSizing=TextSizing::Auto;a.fixedTextBox=true;a.fixedTextWidth=true;a.lumenText=true;
         a.bounds={r.x,r.y-a.fontSize*.7f,20,20};
         if(!clicked){a.bounds={r.x,r.y,r.w,r.h};a.textSizing=TextSizing::Width;}
-        lumen::TextLayout layout;a.bounds=FitTextBounds(a,page,layout);a.bounds=fit(a.bounds);
+        lg::TextLayout layout;a.bounds=FitTextBounds(a,page,layout);a.bounds=fit(a.bounds);
         Task(L"填写日期",[p,a](Engine& e,const Cancel&){e.document.AddTextAnnotation(p,a);},done);
         return true;
     }
@@ -254,12 +254,12 @@ void Application::StoreSignature(SignatureKind kind,const Bitmap& bitmap){
         Placement p;p.kind=Placement::Signature;p.file=entry.file;p.width=bitmap.width;p.height=bitmap.height;
         ArmPlacement(std::move(p));
         status_->Text(L"签名已保存到签名库  ·  单击页面放置，或拖出方框指定大小  ·  Esc 取消");
-    }catch(const std::exception& e){window_.Alert(L"无法保存签名",Friendly(e));}
+    }catch(const std::exception& e){Alert(L"无法保存签名",Friendly(e));}
 }
 
 void Application::DrawSignature(){
-    if(!loaded_||busy_||window_.DialogActive())return;
-    struct Controls{SignaturePad* pad{};Button* undo{};Button* clear{};};
+    if(!loaded_||busy_||DialogActive())return;
+    struct Controls{SignaturePad* pad{};ui::PdfButton* undo{};ui::PdfButton* clear{};};
     auto c=std::make_shared<Controls>();
     DialogSpec dialog;dialog.title=L"手写签名";
     dialog.message=L"按住鼠标左键（或用触控笔）在下方书写。保存后签名进入签名库，可反复放置；背景透明，只保留笔迹。";
@@ -267,23 +267,23 @@ void Application::DrawSignature(){
     dialog.content=[c](Panel& panel){
         c->pad=&panel.Add<SignaturePad>();
         auto& tools=InkRow(panel,[c](uint32_t rgb){c->pad->Ink(rgb);});
-        tools.Add<Label>().Grow();
-        c->undo=&tools.Add<Button>(L"撤销一笔",ButtonKind::Subtle);c->undo->Glyph(icon::kUndo).OnClick([c]{c->pad->UndoStroke();});
-        c->clear=&tools.Add<Button>(L"清除",ButtonKind::Subtle);c->clear->Glyph(icon::kDelete).OnClick([c]{c->pad->Clear();});
+        tools.Add<ui::TextLabel>().Grow();
+        c->undo=&tools.Add<ui::PdfButton>(L"撤销一笔",ButtonKind::Subtle);c->undo->Glyph(glyph::kUndo).OnClick([c]{c->pad->UndoStroke();});
+        c->clear=&tools.Add<ui::PdfButton>(L"清除",ButtonKind::Subtle);c->clear->Glyph(glyph::kDelete).OnClick([c]{c->pad->Clear();});
     };
     dialog.primary={L"保存并放置",{}};dialog.close={L"取消",{}};
     dialog.on_result=[this,c](DialogResult result){
         if(result!=DialogResult::Primary){status_->Text(L"已取消手写签名");return;}
-        if(c->pad->strokes.empty()){window_.Alert(L"签名为空",L"请先在签名板上书写。");return;}
+        if(c->pad->strokes.empty()){Alert(L"签名为空",L"请先在签名板上书写。");return;}
         try{StoreSignature(SignatureKind::Drawn,RenderDrawnSignature(c->pad->strokes,PadPen,c->pad->rgb));}
-        catch(const std::exception& e){window_.Alert(L"无法生成签名",Friendly(e));}
+        catch(const std::exception& e){Alert(L"无法生成签名",Friendly(e));}
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 void Application::TypeSignature(){
-    if(!loaded_||busy_||window_.DialogActive())return;
-    struct Controls{TextBox* text{};ComboBox* font{};SignaturePreview* preview{};uint32_t rgb{InkColors[0]};std::vector<std::wstring> families;};
+    if(!loaded_||busy_||DialogActive())return;
+    struct Controls{lg::TextBox* text{};ui::Choice* font{};SignaturePreview* preview{};uint32_t rgb{InkColors[0]};std::vector<std::wstring> families;};
     auto c=std::make_shared<Controls>();
     std::vector<std::wstring> labels;
     for(const auto& f:TypedFonts)if(SignatureFontInstalled(f.family)){c->families.push_back(f.family);labels.push_back(f.label);}
@@ -292,8 +292,8 @@ void Application::TypeSignature(){
     dialog.message=L"输入姓名并选择字体，生成透明背景的签名图片。只列出本机已安装的手写 / 书法风格字体。";
     dialog.size=DialogSize::Standard;dialog.default_button=DialogCommand::Primary;
     dialog.content=[c,labels](Panel& panel){
-        c->text=&panel.Add<TextBox>().Placeholder(L"签名文字，例如姓名").AccessibleName(L"签名文字");
-        c->font=&panel.Add<ComboBox>();c->font->AccessibleName(L"签名字体");
+        c->text=&panel.Add<lg::Input>(L"",lg::InputSize::Small).Placeholder(L"签名文字，例如姓名").AccessibleName(L"签名文字");
+        c->font=&panel.Add<ui::Choice>();c->font->AccessibleName(L"签名字体");
         for(const auto& l:labels)c->font->AddItem(l);
         c->font->SelectedIndex(0);
         InkRow(panel,[c](uint32_t rgb){c->rgb=rgb;if(c->text&&c->preview){
@@ -314,17 +314,17 @@ void Application::TypeSignature(){
         try{
             const auto family=c->families[static_cast<size_t>(std::max<ptrdiff_t>(0,c->font->SelectedIndex()))];
             StoreSignature(SignatureKind::Typed,RenderTypedSignature(c->text->Text(),family,c->rgb));
-        }catch(const std::exception& e){window_.Alert(L"无法生成签名",Friendly(e));}
+        }catch(const std::exception& e){Alert(L"无法生成签名",Friendly(e));}
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 void Application::ImportSignature(){
-    if(!loaded_||busy_||window_.DialogActive())return;
+    if(!loaded_||busy_||DialogActive())return;
     static constexpr wchar_t filter[]=L"图片\0*.png;*.jpg;*.jpeg;*.bmp\0";
     auto files=Pick(false,filter);if(files.empty()){status_->Text(L"已取消导入签名");return;}
     const auto file=files.front();
-    struct Controls{CheckBox* remove{};SignaturePreview* preview{};Bitmap current;bool ok{};};
+    struct Controls{ui::Check* remove{};SignaturePreview* preview{};Bitmap current;bool ok{};};
     auto c=std::make_shared<Controls>();
     auto process=[c,file](bool remove){
         try{c->current=ImportSignatureImage(file,remove);c->ok=true;}catch(...){c->current={};c->ok=false;}
@@ -336,22 +336,22 @@ void Application::ImportSignature(){
     dialog.size=DialogSize::Standard;dialog.default_button=DialogCommand::Primary;
     dialog.content=[c,process](Panel& panel){
         c->preview=&panel.Add<SignaturePreview>(0.0f,150.0f);c->preview->Image(c->current);
-        c->remove=&panel.Add<CheckBox>(L"去除背景（纸张底色变透明）").Checked(true);
+        c->remove=&panel.Add<ui::Check>(L"去除背景（纸张底色变透明）").Checked(true);
         c->remove->OnToggled([process](bool on){process(on);});
     };
     dialog.primary={L"保存并放置",{}};dialog.close={L"取消",{}};
     dialog.on_result=[this,c](DialogResult result){
         if(result!=DialogResult::Primary){status_->Text(L"已取消导入签名");return;}
-        if(!c->ok||c->current.bgra.empty()){window_.Alert(L"无法导入签名",L"图片中没有找到签名笔迹，或图片无法读取。请换一张对比更清楚的图片，或取消“去除背景”。");return;}
+        if(!c->ok||c->current.bgra.empty()){Alert(L"无法导入签名",L"图片中没有找到签名笔迹，或图片无法读取。请换一张对比更清楚的图片，或取消“去除背景”。");return;}
         StoreSignature(SignatureKind::Image,c->current);
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 void Application::ManageSignatures(){
-    if(window_.DialogActive())return;
+    if(DialogActive())return;
     const auto entries=ListSignatures(SignatureFolder());
-    if(entries.empty()){window_.Alert(L"签名库为空",L"还没有保存的签名。");return;}
+    if(entries.empty()){Alert(L"签名库为空",L"还没有保存的签名。");return;}
     DialogSpec dialog;dialog.title=L"管理签名";
     dialog.message=L"签名只保存在本机（"+SignatureFolder().wstring()+L"），不会上传。删除后无法恢复，已放置到文档中的签名不受影响。";
     dialog.size=DialogSize::Standard;
@@ -360,16 +360,16 @@ void Application::ManageSignatures(){
             auto& row=panel.Add<Row>();row.Spacing(10);row.AlignCross(CrossAlign::Center);
             auto& preview=row.Add<SignaturePreview>(170.0f,58.0f);
             try{preview.Image(LoadSignaturePng(e.file));}catch(...){}
-            row.Add<Label>(EntryLabel(e),TextRole::Caption).Secondary(true).Grow();
+            row.Add<ui::TextLabel>(EntryLabel(e),TextRole::Caption).Secondary(true).Grow();
             auto* rowPtr=&row;
-            row.Add<Button>(L"删除",ButtonKind::Subtle).Glyph(icon::kDelete).AccessibleName(L"删除 "+EntryLabel(e)).OnClick([this,e,rowPtr]{
+            row.Add<ui::PdfButton>(L"删除",ButtonKind::Subtle).Glyph(glyph::kDelete).AccessibleName(L"删除 "+EntryLabel(e)).OnClick([this,e,rowPtr]{
                 try{RemoveSignature(e);rowPtr->Visible(false);status_->Text(L"已删除签名："+EntryLabel(e));}
-                catch(const std::exception&){window_.Alert(L"无法删除签名",L"文件可能正在被占用，请稍后重试。");}
+                catch(const std::exception&){Alert(L"无法删除签名",L"文件可能正在被占用，请稍后重试。");}
             });
         }
     };
     dialog.close={L"完成",{}};
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 // 自动化冒烟（--smoke 且设置 LPDF_SIGNATURE_SMOKE=<输出 PDF>、LPDF_SIGNATURE_DIR=<签名库>）：
@@ -418,8 +418,8 @@ void Application::SignatureSmoke(const fs::path& output,int step){
         return next(1.2f);
     }
     case 5:
-        if(!window_.DialogActive()){fail(L"手写签名对话框未打开");return;}
-        window_.CloseDialog();
+        if(!DialogActive()){fail(L"手写签名对话框未打开");return;}
+        CloseDialog();
         Task(L"保存冒烟结果",[output](Engine& e,const Cancel&){e.document.Save(output);},[this]{closing_=true;window_.Close();});
         return;
     default:return;

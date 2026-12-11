@@ -15,10 +15,18 @@ std::string Utf8(std::wstring_view s) {
 }
 std::wstring Wide(std::string_view s) {
     if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (!n) throw std::runtime_error("Invalid UTF-8 text");
+    // 文档里的字符串（批注内容、作者、书签、元数据）常有坏编码：UTF-16 落单代理项经 MuPDF 转出的 CESU 序列、
+    // 直接写进去的 GBK 字节等。严格解码失败时不再抛异常（#2：整份文档因此打不开），坏字节换成 U+FFFD。
+    const int len = static_cast<int>(s.size());
+    DWORD flags = MB_ERR_INVALID_CHARS;
+    int n = MultiByteToWideChar(CP_UTF8, flags, s.data(), len, nullptr, 0);
+    if (!n) {
+        flags = 0;
+        n = MultiByteToWideChar(CP_UTF8, flags, s.data(), len, nullptr, 0);
+        if (!n) return std::wstring(s.size(), L'\uFFFD');
+    }
     std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()), out.data(), n);
+    MultiByteToWideChar(CP_UTF8, flags, s.data(), len, out.data(), n);
     return out;
 }
 std::vector<unsigned char> ReadBytes(const fs::path& path) {
@@ -133,5 +141,4 @@ int RunProcess(const fs::path& exe, const std::vector<std::wstring>& args, const
     return static_cast<int>(code);
 }
 }
-
 

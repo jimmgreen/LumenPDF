@@ -5,6 +5,9 @@
 #include "text_format_bar.h"
 #include "worker.h"
 #include "document_tabs.h"
+#include "glass_ui.h"
+#include "glass_sheet.h"
+#include "glass_menu.h"
 #include "merge_progress.h"
 #include "recent_files.h"
 #include "recent_view.h"
@@ -14,25 +17,17 @@
 #include "status_text.h"
 #include <memory>
 #include "core/signature.h"
-#include <lumen/ProgressBar.h>
-#include <lumen/ProgressRing.h>
 #include <array>
 #include <chrono>
 #include <mutex>
 #include <map>
 #include <optional>
-#include <lumen/Window.h>
-#include <lumen/Button.h>
-#include <lumen/Label.h>
-#include <lumen/TextBox.h>
-#include <lumen/ListView.h>
-#include <lumen/ComboBox.h>
-#include <lumen/CheckBox.h>
-#include <lumen/TreeView.h>
-#include <lumen/Segmented.h>
+#include <lg/Window.h>
+#include <lg/TextBox.h>
+namespace lg {class GlassHost;}
 namespace lpdf {
 class SpeechPlayer;
-namespace ui {class DockLayer;class DockGrip;class DockSeparator;class ColorDot;class FadeColumn;}
+namespace ui {class DockLayer;class DockGrip;class DockSeparator;class FadeColumn;}
 std::wstring FriendlyConversionError(std::wstring error);
 // 外部修改检测用的文件戳：最后写入时间 + 大小。
 struct FileStamp { uint64_t time{}, size{}; bool operator==(const FileStamp&) const = default; };
@@ -62,13 +57,13 @@ private:
     void SyncColorDot();
     void ShowColorPalette(bool open);
     void CheckPaletteFocus();
-    void QuietTips(lumen::Control& root);
+    void QuietTips(lg::Control& root);
     void RestoreTips();
     void QuickColor(uint32_t rgb);
     void ShowStatusToast();
     void HideStatusToast(bool immediate);
     // 工具坞分组按钮（标记 / 形状）：再次点击已选中的分组时弹出组内工具菜单。
-    void ToolGroupMenu(lumen::Button& anchor,std::initializer_list<Tool> tools);
+    void ToolGroupMenu(ui::PdfButton& anchor,std::initializer_list<Tool> tools);
     void ToolKey(Tool tool);
     void CycleTool(std::initializer_list<Tool> order,Tool fallback);
     void SpaceKey(bool down,bool repeat);
@@ -230,7 +225,7 @@ private:
     void DeleteBookmark();
     void MoveBookmark(int delta);
     void IndentBookmark(int delta);
-    void ShowOutlineMenu(lumen::Point point);
+    void ShowOutlineMenu(lg::Point point);
     void CommitOutline(std::vector<OutlineItem> items,std::wstring caption,size_t select);
     size_t OutlineSelection()const;
     void DeleteAnnotation(int,int);
@@ -247,11 +242,11 @@ private:
     void Navigate(int direction);
     void CopySelection(const PdfCanvas::TextSelection& selection);
     void HighlightSelection(const PdfCanvas::TextSelection& selection);
-    void ShowCanvasMenu(lumen::Point point);
+    void ShowCanvasMenu(lg::Point point);
     void RefreshDefaultApp();
     void MakeDefault();
     void WatchDefault();
-    lumen::Window::TimerId defaultWatch_{};
+    lg::Window::TimerId defaultWatch_{};
     int defaultWatchTicks_{};
     void ToggleMergeMenu();
     void RepairShell();
@@ -261,7 +256,7 @@ private:
     void UpdateTitle();
     void SetTone(PageTone tone,bool save=true);
     void ShowToneMenu();
-    void ShowPageMenu(lumen::Point point,int page);
+    void ShowPageMenu(lg::Point point,int page);
     void SidePanel(int index);
     void RebuildOutline();
     void SyncOutline(int page);
@@ -269,7 +264,7 @@ private:
     void LoadSettings();
     void SaveSettings();
     void ApplyLayout(int layout,bool save=true);
-    void ViewSwitch(lumen::Panel& parent,int bar);
+    void ViewSwitch(lg::Panel& parent,int bar);
     void ChooseView(int view);
     void SyncViewSwitch();
     void ShowMoreMenu();
@@ -294,6 +289,9 @@ private:
     void EditPageLabels();
     void FullScreen();
     void ReadingMode();
+    void ToggleHeader();   // F8：顶部操作栏
+    void ToggleProps();    // Shift+F4：批注属性卡
+    void PrintPreferences();   // 打印预览：打印机驱动首选项（#13）
     // 演示（F5）：黑底全屏逐页，隐藏全部界面，鼠标静止 2 秒自动隐藏；Esc / F5 退出并恢复原来的布局。
     void Present(bool on);
     void PresentCursor();
@@ -308,7 +306,7 @@ private:
     bool presenting_{},cursorHidden_{};
     long cursorX_{},cursorY_{};
     unsigned long long cursorMoved_{};
-    lumen::Window::TimerId presentTimer_{};
+    lg::Window::TimerId presentTimer_{};
     std::map<uint64_t,FileStamp> stamps_;
     std::optional<std::pair<uint64_t,FileStamp>> pendingStamp_;
     float sidebarWidth_{260};
@@ -317,15 +315,15 @@ private:
     bool fullScreen_{},readingMode_{},autoScroll_{};
     LONG_PTR savedWindowStyle_{};
     WINDOWPLACEMENT savedWindowPlacement_{sizeof(WINDOWPLACEMENT)};
-    lumen::Connection autoScrollFrame_;
-    lumen::Column* annotationPanel_{};
-    lumen::TextBox* annotationFilter_{};
-    lumen::ComboBox* annotationSort_{};
+    lg::Connection autoScrollFrame_;
+    lg::Column* annotationPanel_{};
+    lg::TextBox* annotationFilter_{};
+    ui::Choice* annotationSort_{};
     std::vector<fs::path> Pick(bool multiple=false,const wchar_t* filter=nullptr);
     fs::path Destination(std::wstring name);
     std::vector<int> SelectedPages();
-    lumen::App app_;
-    lumen::Window window_;
+    lg::App app_;
+    lg::Window window_;
     std::shared_ptr<Worker> worker_;
     // “最近打开”缩略图专用线程：不能和文档引擎共用 worker_，否则正在生成的缩略图
     // （大图纸可达数秒，且无法抢占）会挡住刚双击的文档。
@@ -370,16 +368,16 @@ private:
     bool redacting_{};std::vector<RedactionMark> redactMarks_;uint64_t redactDoc_{};std::vector<PageInfo> redactGeometry_;
     std::vector<std::pair<std::shared_ptr<Worker>,fs::path>> retiredWorkers_;
     uint64_t nextDocumentId_{1},referenceId_{};
-    DocumentTabs* documentTabs_{};
-    lumen::Row* documentBar_{};
-    lumen::Button* splitButton_{};
+    ui::PdfTabs* documentTabs_{};
+    lg::Row* documentBar_{};
+    ui::PdfButton* splitButton_{};
     DocumentSplit* splitBody_{};
-    lumen::Column *primaryPane_{},*referencePane_{};
-    lumen::Row* referenceTools_{};
-    lumen::Label* primaryCaption_{};
-    lumen::Button* referenceTitle_{};
-    lumen::TextBox* referencePage_{};
-    lumen::Label* referenceCount_{};
+    lg::Column *primaryPane_{},*referencePane_{};
+    lg::Row* referenceTools_{};
+    ui::TextLabel* primaryCaption_{};
+    ui::PdfButton* referenceTitle_{};
+    lg::TextBox* referencePage_{};
+    ui::TextLabel* referenceCount_{};
     PdfCanvas* referenceCanvas_{};
     DocumentInfo referenceInfo_;
     std::shared_ptr<std::atomic_uint64_t> referenceGeneration_=std::make_shared<std::atomic_uint64_t>(1);
@@ -416,7 +414,7 @@ private:
     int textPage_{};
     bool textSync_{},textGeometryChanged_{};
     float textMinHeight_{24};
-    lumen::Button *finishText_{},*cancelText_{},*editText_{},*deleteText_{};
+    ui::PdfButton *finishText_{},*cancelText_{},*editText_{},*deleteText_{};
     std::shared_ptr<std::atomic_bool> alive_=std::make_shared<std::atomic_bool>(true);
     std::shared_ptr<std::atomic_uint64_t> generation_=std::make_shared<std::atomic_uint64_t>(1);
     Cancel cancel_;
@@ -427,87 +425,111 @@ private:
     std::vector<MergeRowView> queueRows_;
     ptrdiff_t queueSelection_{-1};
     std::shared_ptr<MergeProgressState> mergeProgress_;
-    lumen::Connection mergeFrame_;
+    lg::Connection mergeFrame_;
     float mergeFrameDelay_{};
     uint64_t mergeStarted_{},mergeElapsed_{},mergeRevision_{~uint64_t{}};
     bool mergeRunning_{},mergeCancelling_{},mergeExport_{};
     fs::path mergeOutput_;
-    lumen::Row* mergeBody_{};
-    lumen::Column* mergeProgressPanel_{};
-    lumen::Label *mergeTitle_{},*mergeFileLabel_{},*mergeDetailLabel_{},*mergeElapsedLabel_{};
-    lumen::ProgressBar* mergeProgressBar_{};
-    lumen::Button *addFiles_{},*mergeCancel_{};
+    lg::Row* mergeBody_{};
+    lg::Column* mergeProgressPanel_{};
+    ui::TextLabel *mergeTitle_{},*mergeFileLabel_{},*mergeDetailLabel_{},*mergeElapsedLabel_{};
+    ui::Bar* mergeProgressBar_{};
+    ui::PdfButton *addFiles_{},*mergeCancel_{};
     std::vector<SearchHit> hits_;
     SearchOptions searchOptions_{false,false,true,false};
     Cancel searchCancel_;
-    lumen::ListView* searchResults_{};
-    lumen::Column* searchPanel_{};
+    ui::VList* searchResults_{};
+    lg::Column* searchPanel_{};
     fs::path source_,recoveryRoot_,recoveryFile_,restoredFile_;
     std::shared_ptr<TempDirectory> preview_;
     int mode_{},page_{},annotation_{-1},hit_{-1};
     bool busy_{},closing_{},loaded_{},queueUpdating_{},smoke_{};
-    lumen::Column *welcomePane_{},*propEditor_{},*propEmpty_{};
-    lumen::Column* openingPane_{};
-    lumen::Label *openingTitle_{},*openingDetail_{};
-    lumen::ProgressRing* openingRing_{};
-    lumen::ProgressBar* openingBar_{};
-    lumen::Label* pageSize_{};
+    lg::Column *welcomePane_{},*propEditor_{},*propEmpty_{};
+    lg::Column* openingPane_{};
+    ui::TextLabel *openingTitle_{},*openingDetail_{};
+    ui::Spin* openingRing_{};
+    ui::Bar* openingBar_{};
+    ui::TextLabel* pageSize_{};
     bool opening_{};
     // 打开耗时诊断（写入运行日志）：文档就绪、首屏图块显示。
     std::chrono::steady_clock::time_point openStarted_{};bool firstPaintPending_{};
     long OpenElapsedMs()const{return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-openStarted_).count());}
-    lumen::Control* propViewport_{};
-    lumen::Button* imageRotate_{};
-    lumen::Button *previewButton_{},*exportButton_{},*queueUp_{},*queueDown_{},*queueRemove_{};
-    lumen::Column *readPane_{},*mergePane_{},*properties_{};
+    lg::Control* propViewport_{};
+    ui::PdfButton* imageRotate_{};
+    ui::PdfButton *previewButton_{},*exportButton_{},*queueUp_{},*queueDown_{},*queueRemove_{};
+    lg::Column *readPane_{},*mergePane_{},*properties_{};
     // v3：tools_ 是叠在画布上的悬浮层（穿透容器）；readerTools_ = 右上搜索卡，annotationTools_ = 工具坞里的批注工具组，
     // pageTools_ = 页面模式顶部居中的页面操作卡。
-    lumen::Panel *tools_{},*readerTools_{},*annotationTools_{},*pageTools_{};
-    lumen::Row* header_{};
-    lumen::Column *rail_{},*dock_{};   // 左侧模式栏、左侧悬浮工具坞
-    lumen::Row* textBar_{};
+    lg::Panel *tools_{},*readerTools_{},*annotationTools_{},*pageTools_{};
+    lg::Row* header_{};
+    lg::Column *rail_{},*dock_{};   // 左侧模式栏、左侧悬浮工具坞
+    lg::Row* textBar_{};
+    lg::GlassHost* glassHost_{};      // 液态玻璃宿主：工作区根（彩色背景，演示时换纯黑）
+    lg::WindowFrame* frame_{};        // 玻璃标题栏（代替 LUMEN 标题栏：背景一直铺到窗口顶）
+    ui::PdfButton* themeButton_{};
+    lg::Control* frameSpacer_{};
+    lg::Column* body_{};
+    ui::Sheet* sheet_{};
+    ui::MenuHost menus_;               // 玻璃菜单（整个界面包在一个 lg::ContextArea 里）           // 标题栏以下的整块界面（演示时去掉边距）
+    std::wstring frameTitle_;   // 没有文档标签时把明暗切换推到右侧    // 标题栏右侧：浅色 / 深色切换
+    bool dark_{};                     // 当前界面明暗（设置 theme：0 跟随系统 1 浅色 2 深色）
+    void ApplyTheme();
+    // 界面背景（background_picker.cpp）：动态树苗 / 内置图片 / 本机图片；选择器预览期间 previewBackground_ 优先。
+    void ApplyBackdrop();
+    void ShowBackgroundPicker();
+    std::optional<std::string> previewBackground_;
+    std::string appliedBackdrop_;     // 已交给玻璃宿主的背景（相同则不重设，免得重复解码大图）
+    bool backdropWarned_{};           // “找不到背景图片”只提示一次
+    // 玻璃对话框（ui::Sheet，GlassHost 最上层）：与 LUMEN 的同名窗口方法语义一致。
+    void ShowDialog(lpdf::DialogSpec spec,float width=0);
+    void CloseDialog();
+    bool DialogActive()const;
+    void Confirm(std::wstring_view title,std::wstring_view message,std::function<void(bool)> then,std::wstring_view ok={},std::wstring_view cancel={});
+    void Alert(std::wstring_view title,std::wstring_view message);
+    void Prompt(std::wstring_view title,std::wstring_view message,std::function<void(std::optional<std::wstring>)> then,std::wstring_view placeholder={});
+    bool SystemDark()const;
     ui::DockLayer* dockLayer_{};       // 工具坞所在穿透层（决定停靠边，拖动时平移绘制）
     ui::DockGrip* dockGrip_{};
     std::vector<ui::DockSeparator*> dockSeparators_;
-    lumen::StackPanel *rightLayer_{},*topLayer_{};
-    lumen::StackPanel *colorPalettes_[2]{},*dockGroup_{};   // 色板：[0] 在坞前（停右 / 底），[1] 在坞后（停左 / 顶）
+    lg::StackPanel *rightLayer_{},*topLayer_{};
+    lg::StackPanel *colorPalettes_[2]{},*dockGroup_{};   // 色板：[0] 在坞前（停右 / 底），[1] 在坞后（停左 / 顶）
     bool colorOpen_{};
-    std::vector<lumen::Connection> paletteFocus_;
-    std::vector<std::pair<lumen::Control*,std::wstring>> quietTips_;   // 暂时清掉的提示（控件, 原文字）
+    std::vector<lg::Connection> paletteFocus_;
+    std::vector<std::pair<lg::Control*,std::wstring>> quietTips_;   // 暂时清掉的提示（控件, 原文字）
     long quietTipsAt_[2]{};
     ui::ColorDot* colorDot_{};
     int dockSide_{0};                  // 0 左 1 右 2 顶 3 底
     ui::FadeColumn* viewLayer_{};      // 底部视图条外层：闲置时淡到 35%
-    lumen::Window::TimerId viewIdleTimer_{};
+    lg::Window::TimerId viewIdleTimer_{};
     std::chrono::steady_clock::time_point viewWoken_{};
     // 状态 toast：[0] 叠在画布底部（阅读 / 批注 / 页面），[1] 叠在工作区底部（主页 / 合并）。
-    struct StatusToast {ui::FadeColumn* layer{};lumen::Panel* card{};lumen::Label* text{};lumen::Button* cancel{};};
+    struct StatusToast {ui::FadeColumn* layer{};lg::Panel* card{};ui::TextLabel* text{};ui::PdfButton* cancel{};};
     std::array<StatusToast,2> toasts_{};
-    lumen::Window::TimerId toastTimer_{};            // 页内编辑文字时顶部居中的“完成 / 取消”卡片
-    lumen::Button *selectButton_{},*zoomBoxButton_{},*markupButton_{},*shapeButton_{},*printButton_{},*copyPageButton_{};
+    lg::Window::TimerId toastTimer_{};            // 页内编辑文字时顶部居中的“完成 / 取消”卡片
+    ui::PdfButton *selectButton_{},*zoomBoxButton_{},*markupButton_{},*shapeButton_{},*printButton_{},*copyPageButton_{};
     std::wstring windowTitle_{L"LumenPDF"};   // 完整窗口标题（任务栏 / Alt+Tab）；标签显示在标题栏时标题栏本身不再重复文件名
     PdfCanvas *canvas_{},*thumbs_{};
-    lumen::ListView *outline_{},*queueList_{};
+    ui::VList *outline_{},*queueList_{};
     ui::StatusText* status_{};
-    lumen::Label *name_{},*pageLabel_{},*propLabel_{},*mergeStatus_{},*hitLabel_{},*titleSep_{},*pageHint_{};
-    lumen::Button *zoomButton_{},*prevHit_{},*nextHit_{};
+    ui::TextLabel *name_{},*pageLabel_{},*propLabel_{},*mergeStatus_{},*hitLabel_{},*titleSep_{},*pageHint_{};
+    ui::PdfButton *zoomButton_{},*prevHit_{},*nextHit_{};
     std::wstring lastQuery_;
-    lumen::TextBox* pageBox_{};
+    lg::TextBox* pageBox_{};
     RecentFiles recent_;
     ReadingPositions positions_;
     std::vector<PdfCanvas::ViewState> back_,forward_;
     std::wstring statusBeforeLink_,linkStatus_;
-    lumen::Button* defaultApp_{};
-    lumen::TreeView* outlineTree_{};
-    lumen::Row* outlineBar_{};
-    lumen::ListView* outlineEdit_{};
-    lumen::Button* outlineArrange_{};
+    ui::PdfButton* defaultApp_{};
+    ui::VTree* outlineTree_{};
+    lg::Row* outlineBar_{};
+    ui::VList* outlineEdit_{};
+    ui::PdfButton* outlineArrange_{};
     bool outlineArranging_{};
     void TextDialog(std::wstring title,std::wstring message,std::wstring initial,std::wstring action,std::function<void(std::wstring)> then);
-    lumen::ListView* annotList_{};
-    lumen::Segmented* sideTabs_{};
-    lumen::Button* toneButton_{};
-    lumen::Label* dirtyMark_{};
+    ui::VList* annotList_{};
+    ui::SideTabs* sideTabs_{};
+    ui::PdfButton* toneButton_{};
+    ui::TextLabel* dirtyMark_{};
     struct AnnotationRow {int page{};Annotation annotation;};
     std::vector<AnnotationRow> annotRows_,allAnnotRows_;
     uint64_t annotRowsGeneration_{~uint64_t{}};
@@ -517,46 +539,46 @@ private:
     PageTone tone_{PageTone::Normal};
     fs::path settingsFile_;
     AppSettings settings_;
-    lumen::Button* viewButtons_[2][3]{};  // [阅读工具栏, 页面工具栏][单页, 双页, 网格]
+    ui::PdfButton* viewButtons_[2][3]{};  // [阅读工具栏, 页面工具栏][单页, 双页, 网格]
     int lastSpread_{1};
-    lumen::Button* moreButton_{};
+    ui::PdfButton* moreButton_{};
     std::vector<fs::path> pendingMerge_;
     bool mergeFlushScheduled_{};
-    lumen::Label* defaultHint_{};
-    lumen::Row* previewBar_{};
-    lumen::Label* previewText_{};
+    ui::TextLabel* defaultHint_{};
+    lg::Row* previewBar_{};
+    ui::TextLabel* previewText_{};
     size_t previewFiles_{};
     RecentView* recentView_{};
-    lumen::TextBox* recentFilter_{};
-    lumen::Label* recentCount_{};
-    lumen::Button *homeButton_{},*clearRecent_{};
+    lg::TextBox* recentFilter_{};
+    ui::TextLabel* recentCount_{};
+    ui::PdfButton *homeButton_{},*clearRecent_{};
     bool home_{};
-    lumen::Row* viewGroup_{};
+    lg::Row* viewGroup_{};
     bool keepSearch_{};
     // 下一次 Task 结束时，批注极多的当前页不同步读批注（仅打开文档时设置，见 Task）。
     bool lazyAnnotations_{};
-    lumen::TextBox *search_{},*content_{},*size_{},*opacity_{},*range_{},*password_{};
-    lumen::ComboBox *encoding_{},*office_{};
-    lumen::Column *fontGroup_{},*colorGroup_{},*strokeGroup_{},*fillGroup_{},*arrowGroup_{},*contentGroup_{};
-    lumen::Label *propHint_{};
-    lumen::TextBox *color_{},*fillColor_{},*lineWidth_{};
-    lumen::ComboBox *lineStyle_{},*startEnding_{},*endEnding_{};
-    lumen::CheckBox *fill_{};
-    lumen::Button *applyProps_{};
-    std::vector<std::pair<lumen::Button*,uint32_t>> colorButtons_;
+    lg::TextBox *search_{},*content_{},*size_{},*opacity_{},*range_{},*password_{};
+    ui::Choice *encoding_{},*office_{};
+    lg::Column *fontGroup_{},*colorGroup_{},*strokeGroup_{},*fillGroup_{},*arrowGroup_{},*contentGroup_{};
+    ui::TextLabel *propHint_{};
+    lg::TextBox *color_{},*fillColor_{},*lineWidth_{};
+    ui::Choice *lineStyle_{},*startEnding_{},*endEnding_{};
+    ui::Check *fill_{};
+    ui::PdfButton *applyProps_{};
+    std::vector<std::pair<ui::ColorSwatch*,uint32_t>> colorButtons_;
     Tool currentTool_{Tool::Select},lastMarkup_{Tool::Highlight},lastDrawing_{Tool::Rectangle},lastShape_{Tool::Rectangle};
-    lumen::Button* handButton_{};
-    lumen::Row* sidebar_{};         // 侧栏外壳（内容列 + 拖动条），显示 / 隐藏作用于整体
-    lumen::Column* sideColumn_{};   // 侧栏内容列，宽度由拖动条或设置决定
-    lumen::Row* footer_{};
+    ui::PdfButton* handButton_{};
+    lg::Row* sidebar_{};         // 侧栏外壳（内容列 + 拖动条），显示 / 隐藏作用于整体
+    lg::Column* sideColumn_{};   // 侧栏内容列，宽度由拖动条或设置决定
+    lg::Row* footer_{};
     std::array<AnnotationStyle,ToolCount> toolStyles_{};
     std::array<float,ToolCount> toolOpacities_{1,1,1,.45f,1,1,1,1,1,1,1,1,.9f};
     float defaultFont_{12};
-    lumen::CheckBox *a4_{},*bookmarks_{};
-    lumen::Button *undo_{},*redo_{},*save_{},*cancelButton_{};
-    std::vector<lumen::Button*> modes_;
-    std::vector<std::pair<lumen::Button*,Tool>> toolButtons_;
+    ui::Check *a4_{},*bookmarks_{};
+    ui::PdfButton *undo_{},*redo_{},*save_{},*cancelButton_{};
+    std::vector<ui::RailButton*> modes_;
+    std::vector<std::pair<ui::PdfButton*,Tool>> toolButtons_;
     Placement placement_;
-    lumen::Button* signButton_{};
+    ui::PdfButton* signButton_{};
 };
 }

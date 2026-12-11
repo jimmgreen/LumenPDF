@@ -7,13 +7,13 @@
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 
 namespace {
 std::wstring Factor(float f){wchar_t text[16]{};swprintf_s(text,L"%.1f",f);std::wstring s=text;if(s.size()>2&&s.ends_with(L".0"))s.resize(s.size()-2);return s+L"×";}
 }
 
-bool Application::ZoomToolsAvailable()const{return loaded_&&!home_&&mode_!=3&&!presenting_&&!window_.DialogActive();}
+bool Application::ZoomToolsAvailable()const{return loaded_&&!home_&&mode_!=3&&!presenting_&&!DialogActive();}
 
 void Application::ToggleZoomBox(){
     if(!ZoomToolsAvailable())return;

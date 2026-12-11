@@ -3,13 +3,10 @@
 #include "app/inline_editor.h"
 #include "app/text_format_bar.h"
 #include "app/text_layout.h"
-#include <lumen/Window.h>
+#include <lg/Window.h>
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
-#include <lumen/App.h>
-#include <lumen/ComboBox.h>
-#include <lumen/NumberBox.h>
-#include <lumen/ToggleButton.h>
+#include <lg/Input.h>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -136,15 +133,15 @@ void Core(const fs::path& out){
 
 
 }
-lumen::Control* Find(lumen::Control& node,std::wstring_view name){
+lg::Control* Find(lg::Control& node,std::wstring_view name){
     if(node.AccessibleName()==name)return &node;
     if(auto* panel=node.AsPanel())for(size_t i=0;i<panel->ChildCount();++i)if(auto* found=Find(panel->Child(i),name))return found;
     return nullptr;
 }
 void Native(){
-    lumen::App::Ensure();
-    lumen::Window window(lumen::WindowSpec{.title=L"LumaText editing regression",.size={720,520},.titleBar=false});
-    auto& host=window.Root().Add<lumen::Panel>();host.Grow();
+    lg::App::Ensure();
+    lg::Window window(lg::WindowSpec{.title=L"LumaText editing regression",.size={720,520},.titleBar=false});
+    auto& host=window.Root().Add<lg::Panel>();host.Grow();
     const auto owner=static_cast<HWND>(window.NativeHandle());
     InlineEditor editor;editor.Attach(host);
     Annotation a;a.type=Tool::Text;a.fontSize=18;a.text=L"First line\n第二行编辑";
@@ -157,7 +154,7 @@ void Native(){
     const auto style=field->Typography();
     Require(style.family==L"Courier New"&&Near(style.size,24),"18 PDF pt must be 24 DIP at actual-size zoom, independent of DPI");
     Require(style.weight==700&&style.italic&&style.underline,"LumaText editor typography missing B/I/U");
-    Require(style.alignment==lumen::Align::Trailing,"LumaText editor alignment missing");
+    Require(style.alignment==lg::Align::Trailing,"LumaText editor alignment missing");
     field->Select(2,8);a.textFormat.family=L"Arial";editor.Style(20,a.textFormat);
     Require(field->SelectionStart()==2&&field->SelectionEnd()==8,"format change discarded selection");
     Require(editor.RequiredHeight()>40,"shared paragraph height measurement is not usable");
@@ -165,7 +162,7 @@ void Native(){
     editor.Style(22,a.textFormat);editor.UndoText();Require(editor.Text()==a.text,"formatting consumed text undo");
     editor.RedoText();Require(editor.Text()==a.text+L"!","LUMEN text redo failed");editor.UndoText();
     Annotation small;small.type=Tool::Text;small.fontSize=12;small.text=L"水电费";small.bounds={65,250,360,370};
-    lumen::TextLayout measure;const PageInfo page{595.28f,841.89f,0,0};
+    lg::TextLayout measure;const PageInfo page{595.28f,841.89f,0,0};
     const auto snug=FitTextBounds(small,page,measure);
     Require(snug.w<60&&snug.h<30,"short 12pt label retained an oversized drawing frame");
     Require(Near(AnnotationTypography(small,96.0f/72.0f).size,16),"12pt-to-DIP conversion is not 16 DIP at 100 percent");
@@ -178,19 +175,22 @@ void Native(){
         [&](bool apply){cancelled=!apply;},[&]{editor.Focus();},[]{});
     bar.Place({100,200,320,100},{0,0,720,520},1);
     Require(IsWindowVisible(bar.Handle())!=FALSE,"page-side format bar not visible");
-    auto& family=*dynamic_cast<lumen::ComboBox*>(Find(bar.View()->Root(),L"字体"));
-    auto& size=*dynamic_cast<lumen::NumberBox*>(Find(bar.View()->Root(),L"字号"));
+    auto* familyField=dynamic_cast<lg::Input*>(Find(bar.View()->Root(),L"字体"));
+    auto* sizeField=dynamic_cast<lg::Input*>(Find(bar.View()->Root(),L"字号"));
+    Require(familyField&&sizeField,"glass font / size fields not found");
+    auto& family=*familyField;auto& size=*sizeField;
     a.fontSize=18.125f;bar.Sync(a);const int unchanged=changes;
     Require(bar.CommitFields()&&a.fontSize==18.125f&&changes==unchanged,"display rounding altered an untouched fractional font size");
-    Require(family.Count()>10,"installed font collection not available");
+    Require(InstalledFontFamilies().size()>10,"installed font collection not available");
     family.Text(L"Times New Roman");size.Text(L"24.5");
     Require(bar.CommitFields()&&a.textFormat.family==L"Times New Roman"&&Near(a.fontSize,24.5f),"font and size fields not committed");
     size.Text(L"999");const auto count=changes;
     Require(!bar.CommitFields()&&changes==count,"invalid size changed draft");size.Text(L"24.5");
     family.Text(L"Lumen Font Not Installed 123");Require(!bar.CommitFields(),"invalid font was accepted");family.Text(L"Times New Roman");
-    const bool bold=a.textFormat.bold;Find(bar.View()->Root(),L"加粗")->AutomationToggle();
-    Require(a.textFormat.bold!=bold,"format toggle failed");
-    Find(bar.View()->Root(),L"左对齐")->AutomationToggle();Require(a.textFormat.alignment==0,"alignment toggle failed");
+    auto* boldButton=Find(bar.View()->Root(),L"加粗");Require(boldButton&&boldButton->AutomationToggleState()>=0,"bold is not exposed as a toggle");
+    const bool bold=a.textFormat.bold;boldButton->AutomationToggle();
+    Require(a.textFormat.bold!=bold&&boldButton->AutomationToggleState()==(a.textFormat.bold?1:0),"format toggle failed");
+    Find(bar.View()->Root(),L"左对齐")->AutomationToggle();Require(a.textFormat.alignment==0&&Find(bar.View()->Root(),L"左对齐")->AutomationToggleState()==1,"alignment toggle failed");
     Find(bar.View()->Root(),L"取消文字编辑")->AutomationInvoke();Require(cancelled,"format cancellation callback failed");
     bar.End();editor.Focus();window.DispatchKey(VK_ESCAPE);Require(!finished,"Escape committed the draft");editor.End();
     Require(!editor.Active()&&!field->Visible(),"page editor did not detach input when dismissed");

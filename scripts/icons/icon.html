@@ -1,0 +1,375 @@
+<!doctype html>
+<!-- LumenPDF 图标 · macOS 26 规范版：1024 画布、824 连续曲率圆角（超椭圆）、分层液态玻璃（透光 + 折射 + 镜面边光 + 彩色投影）。
+     用法：icon.html?mode=app|file&pal=0..&size=1024&ss=2 -->
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:transparent}canvas{display:block}</style></head>
+<body><canvas id="c"></canvas>
+<script id="fs" type="x-shader/x-fragment">#version 300 es
+precision highp float;
+uniform vec2 uRes; uniform float uSS; uniform int uMode;
+uniform vec3 uBgT, uBgB;          // 底板 顶 / 底
+uniform vec3 uBackT, uBackB;      // 后页玻璃色
+uniform float uBackA;             // 后页不透明度
+uniform vec3 uFrontT, uFrontB;    // 前页玻璃色
+uniform float uFrontA;
+uniform vec3 uInk;                // 前页文字行
+uniform float uInkA;
+uniform vec3 uLabel;              // 文件图标「PDF」字色
+uniform float uRimK;              // 边光强度（深色底稍强）
+uniform sampler2D uText;
+uniform float uBeam;
+uniform float uSimple;   // 小尺寸简化：去液滴 / 插图 / 后页文字，文字行加粗
+uniform vec3 uSun;
+out vec4 outColor;
+
+float sdRoundBox(vec2 p, vec2 b, float r){ vec2 q=abs(p)-b+r; return length(max(q,0.))+min(max(q.x,q.y),0.)-r; }
+float sdCapsule(vec2 p, vec2 a, vec2 b, float r){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.); return length(pa-ba*h)-r; }
+float smax(float a,float b,float k){ float h=clamp(.5-.5*(b-a)/k,0.,1.); return mix(b,a,h)+k*h*(1.-h); }
+// 连续曲率圆角（超椭圆 n=5，近似 Apple 图标轮廓）
+float sdSquircle(vec2 p, float a){ float Rr=0.335*a*2.*0.83; vec2 q=abs(p)-(a-Rr); vec2 m=max(q,0.)/Rr; float n=2.7;
+  return (pow(pow(m.x,n)+pow(m.y,n),1./n))*Rr+min(max(q.x,q.y),0.)-Rr; }
+mat2 rot(float a){ float c=cos(a),s=sin(a); return mat2(c,-s,s,c); }
+
+// ---------- 几何（1024 网格，y 向下）----------
+const vec2 C0=vec2(512.,512.); const float BODY=412.;
+float sdBody(vec2 p){ return sdSquircle(p-C0,BODY); }
+float sdPageShape(vec2 q, vec2 h, float r, float fold){ // q 为页局部坐标
+  float d=sdRoundBox(q,h,r);
+  vec2 corner=vec2(h.x,-h.y);
+  float cut=dot(q-(corner+vec2(-fold,0.)),normalize(vec2(1.,-1.)));
+  return smax(d,cut,10.);
+}
+// 后页：右上，轻微旋转
+const vec2 BC=vec2(590.,446.); const vec2 BH=vec2(178.,226.); const float BA=0.13;
+vec2 backQ(vec2 p){ return rot(BA)*(p-BC); }
+float sdBack(vec2 p){ return sdRoundBox(backQ(p),BH,46.); }
+// 前页：左下
+const vec2 FC=vec2(470.,566.); const vec2 FH=vec2(196.,250.); const float FOLD=112.;
+float sdFront(vec2 p){ return sdPageShape(p-FC,FH,50.,FOLD); }
+float sdFlap(vec2 p){ vec2 q=p-FC; vec2 corner=vec2(FH.x,-FH.y);
+  float d=max(max((corner.x-FOLD)-q.x, q.y-(corner.y+FOLD)), dot(q-(corner+vec2(-FOLD,0.)),normalize(vec2(-1.,1.))));
+  return d-0.;
+}
+float sdFlapR(vec2 p){ // 折角三角形（圆角）
+  vec2 q=p-FC; vec2 k=vec2(FH.x,-FH.y);
+  vec2 a=k+vec2(-FOLD,0.), b=k+vec2(0.,FOLD), c=k+vec2(-FOLD,FOLD);
+  // 三边：x>=a.x, y<=b.y, 斜边内侧
+  float d=max(max(a.x-q.x, q.y-b.y), dot(q-a,normalize(vec2(1.,-1.))));
+  return d; 
+}
+float sdLines(vec2 p){
+  vec2 q=p-FC; float x0=-FH.x+56.; float d=1e5;
+  if(uSimple>.5){
+    d=min(d,sdCapsule(q,vec2(x0,-110.),vec2(x0+150.,-110.),30.));
+    d=min(d,sdCapsule(q,vec2(x0,0.),vec2(x0+270.,0.),30.));
+    d=min(d,sdCapsule(q,vec2(x0,110.),vec2(x0+270.,110.),30.));
+    return d;
+  }
+  d=min(d,sdCapsule(q,vec2(x0,-170.),vec2(x0+140.,-170.),18.));
+  d=min(d,sdCapsule(q,vec2(x0,62.),vec2(x0+272.,62.),13.));
+  d=min(d,sdCapsule(q,vec2(x0,116.),vec2(x0+272.,116.),13.));
+  d=min(d,sdCapsule(q,vec2(x0,170.),vec2(x0+180.,170.),13.));
+  return d;
+}
+// 插图块：圆角框 + 太阳 + 两座山
+const vec2 IMC=vec2(-4.,-48.); const vec2 IMH=vec2(136.,64.);
+float sdImg(vec2 p){ return sdRoundBox(p-FC-IMC,IMH,22.); }
+float sdSun(vec2 p){ return length(p-FC-IMC-vec2(76.,-22.))-19.; }
+float sdTriUp(vec2 q, vec2 c, float w, float h){
+  vec2 r=q-c; float k=h/w; return max(r.y, (abs(r.x)*k - (h + r.y))/sqrt(1.+k*k)); }
+float sdMt1(vec2 p){ vec2 q=p-FC-IMC; return max(sdTriUp(q,vec2(-48.,64.),118.,96.)-6., sdRoundBox(q,IMH,22.)); }
+float sdMt2(vec2 p){ vec2 q=p-FC-IMC; return max(sdTriUp(q,vec2(70.,64.),96.,62.)-6., sdRoundBox(q,IMH,22.)); }
+
+vec2 gradOf(int which, vec2 p){
+  float e=1.;
+  if(which==0) return vec2(sdBody(p+vec2(e,0))-sdBody(p-vec2(e,0)), sdBody(p+vec2(0,e))-sdBody(p-vec2(0,e)))/(2.*e);
+  if(which==1) return vec2(sdBack(p+vec2(e,0))-sdBack(p-vec2(e,0)), sdBack(p+vec2(0,e))-sdBack(p-vec2(0,e)))/(2.*e);
+  return vec2(sdFront(p+vec2(e,0))-sdFront(p-vec2(e,0)), sdFront(p+vec2(0,e))-sdFront(p-vec2(0,e)))/(2.*e);
+}
+
+const vec2 L=vec2(-0.6,-0.8);   // 光从左上
+
+vec3 spectrum(float t){ return clamp(vec3(1.5-abs(4.*t-1.), 1.5-abs(4.*t-2.), 1.5-abs(4.*t-3.)),0.,1.); }
+vec3 bg(vec2 p){
+  float t=clamp((p.y-100.)/824.,0.,1.);
+  vec3 c=mix(uBgT,uBgB,smoothstep(0.,1.,t));
+  // 顶部柔光
+  c+=0.06*exp(-dot((p-vec2(420.,150.))/vec2(520.,260.),(p-vec2(420.,150.))/vec2(520.,260.)));
+  vec2 nb=normalize(vec2(1.,0.86));
+  float sd=dot(p-vec2(512.,560.),nb);
+  float along=dot(p-vec2(512.,560.),vec2(-nb.y,nb.x));
+  float band=(1.-smoothstep(70.,110.,abs(sd)))*smoothstep(-560.,-120.,along);
+  vec3 sp=spectrum(clamp((sd+100.)/200.,0.,1.));
+  c=mix(c,mix(c,sp,.55)+.12,band*uBeam);
+  return c;
+}
+// 柔和投影（近似高斯）
+float shadowOf(float d, float blur){ return 1.-smoothstep(-blur,blur,d); }
+
+// 玻璃层着色：below = 折射后看到的颜色，返回 rgb（覆盖率另算）
+// 光谱：t 0→1 = 红→黄→绿→青→蓝→紫
+// 色散边：玻璃斜边内侧的一圈彩虹，亮侧（迎光 / 背光反射）更明显
+vec3 prism(vec3 col, float d, vec2 gn, float W, float k){
+  float t=clamp((-d-2.5)/(W*0.30),0.,1.);
+  float band=smoothstep(0.,0.12,t)*(1.-smoothstep(0.75,1.,t));
+  float lit=max(dot(gn,L),0.), back=max(dot(gn,-L),0.);
+  float w=band*k*(0.08+0.92*max(pow(lit,2.),pow(back,2.)));
+  vec3 sp=spectrum(t)-vec3(.42);
+  return col+sp*w;
+}
+vec3 glassShade(vec3 below, float d, vec2 gn, vec3 tint, float opa, float W){
+  float x=clamp(-d/W,0.,1.);                 // 0 边缘 → 1 内部
+  float slope=1.-x;                           // 边缘斜
+  vec3 col=mix(below,tint,opa);
+  // 边缘更厚：内侧一圈提亮（光在厚边里反射）
+  col+=vec3(1.)*pow(slope,2.2)*0.22;
+  float lit=max(dot(gn,L),0.), back=max(dot(gn,-L),0.);
+  float rim=smoothstep(3.2,0.6,abs(d+1.8));
+  col=prism(col,d,gn,W,0.34);
+  col=mix(col,vec3(1.),rim*uRimK*(0.25+0.75*pow(lit,1.5)+0.45*pow(back,2.)));
+  return col;
+}
+
+// 第一层：底板 + 后页
+float sdBackLines(vec2 q){
+  float d=1e5; float x0=-BH.x+48.;
+  for(int i=0;i<5;i++){ float y=-130.+float(i)*66.; float len=(i==0)?150.:((i==4)?190.:270.);
+    d=min(d,sdCapsule(q,vec2(x0,y),vec2(x0+len,y),13.)); }
+  return d;
+}
+vec3 layer1(vec2 p){
+  vec3 c=bg(p);
+  // 后页彩色投影
+  float sh=shadowOf(sdBack(p-vec2(0.,16.)),34.);
+  c=mix(c,c*mix(vec3(1.),uBackB*1.1,.6)*0.78,sh*0.45);
+  float d=sdBack(p);
+  float cov=clamp(.5-d,0.,1.);
+  if(cov>0.){
+    vec2 gn=gradOf(1,p);
+    float x=clamp(-d/40.,0.,1.);
+    vec3 below=bg(p+gn*(1.-x)*(1.-x)*60.);
+    vec2 q=backQ(p);
+    vec3 tint=mix(uBackT,uBackB,clamp((q.y+BH.y)/(2.*BH.y),0.,1.));
+    vec3 g=glassShade(below,d,gn,tint,uBackA,40.);
+    float bl=clamp(.5-sdBackLines(q),0.,1.)*(1.-uSimple);
+    g=mix(g,uInk,bl*uInkA*0.55);
+    c=mix(c,g,cov);
+  }
+  return c;
+}
+
+vec3 layer2(vec2 p){
+  vec3 c=layer1(p);
+  // 前页投影（落在底板和后页上，带底色）
+  float fs=shadowOf(sdFront(p-vec2(6.,20.)),36.);
+  c=mix(c,c*0.70,fs*0.42);
+  float d=sdFront(p);
+  float fcov=clamp(.5-d,0.,1.);
+  if(fcov>0.){
+    vec2 gn=gradOf(2,p);
+    float x=clamp(-d/64.,0.,1.);
+    float bend=pow(1.-x,1.6);
+    vec2 off=gn*bend*140.;
+    // 透镜：中心略放大；边缘把外面的内容折进来；R/G/B 折射率不同 → 色散
+    vec2 mag=(p-FC)*(-0.06);
+    vec3 below=vec3(0.);
+    const int N=8;
+    for(int k=0;k<N;k++){ float a=float(k)*2.39996; float r=sqrt((float(k)+.5)/float(N))*5.;
+      vec2 o=vec2(cos(a),sin(a))*r+mag;
+      below.r+=layer1(p+o+off*0.50).r;
+      below.g+=layer1(p+o+off).g;
+      below.b+=layer1(p+o+off*1.62).b; }
+    below/=float(N);
+    vec2 q=p-FC;
+    float ty=clamp((q.y+FH.y)/(2.*FH.y),0.,1.);
+    vec3 tint=mix(uFrontT,uFrontB,ty);
+    float opa=mix(uFrontA,uFrontA-0.12,ty);
+    vec3 g=glassShade(below,d,gn,tint,opa,64.);
+    // 折角：更亮的一片 + 斜边下的细影
+    float fl=sdFlapR(p);
+    float fcv=clamp(.5-fl,0.,1.);
+    vec2 fq=q-vec2(FH.x,-FH.y);
+    float diag=dot(q-(vec2(FH.x-FOLD,-FH.y)),normalize(vec2(1.,-1.)));
+    g=mix(g,g*0.86,(1.-smoothstep(-26.,0.,diag))*smoothstep(-60.,-26.,diag)*0.0);
+    vec3 flapc=mix(vec3(1.),tint,0.25)+0.04;
+    float fsh=(1.-smoothstep(-4.,26.,sdFlapR(p-vec2(-8.,12.))))*(1.-fcv)*0.30;  // 折角在页上的投影
+    g=mix(g,g*0.80,fsh*step(d,0.));
+    g=mix(g,flapc,fcv*0.92);
+    g=mix(g,vec3(1.),fcv*smoothstep(3.,0.,abs(fl+1.5))*0.7);
+    // 文字行
+    float dl=sdLines(p);
+    float lc=clamp(.5-dl,0.,1.)*(1.-fcv);
+    g=mix(g,uInk,lc*uInkA);
+    // 插图
+    float ic=clamp(.5-sdImg(p),0.,1.)*(1.-uSimple);
+    g=mix(g,mix(g,uInk,.9),ic*0.22);
+    if(uSimple<.5){
+    g=mix(g,uInk,clamp(.5-sdMt2(p),0.,1.)*uInkA*0.55);
+    g=mix(g,uInk,clamp(.5-sdMt1(p),0.,1.)*uInkA);
+    g=mix(g,uSun,clamp(.5-sdSun(p),0.,1.)); }
+    c=mix(c,g,fcov);
+  }
+  return c;
+}
+
+// ---------- 液滴：一颗厚玻璃水滴压在前页右下角，强折射 + 色散 ----------
+// 两颗液滴相融（smooth-min），压在前页右下：液态 + 玻璃
+const vec2 DC=vec2(600.,716.); const float DR=104.;
+const vec2 DC2=vec2(2000.,2000.); const float DR2=1.;
+float smin2(float a,float b,float k){ float h=clamp(.5+.5*(b-a)/k,0.,1.); return mix(b,a,h)-k*h*(1.-h); }
+float sdDrop(vec2 p){ return smin2(length(p-DC)-DR, length(p-DC2)-DR2, 60.); }
+vec3 dropLayer(vec2 p, vec3 c){
+  // 投影 + 焦散
+  float ds=sdDrop(p-vec2(12.,26.));
+  c*=1.-0.36*(1.-smoothstep(-30.,34.,ds));
+  float rc=length((p-(DC+vec2(30.,50.)))/vec2(1.,.7));
+  c+=vec3(1.,.98,.92)*0.26*(1.-smoothstep(8.,54.,rc));
+  float d=sdDrop(p);
+  float cov=clamp(.5-d,0.,1.);
+  if(cov<=0.) return c;
+  float e=1.;
+  vec2 gn=vec2(sdDrop(p+vec2(e,0))-sdDrop(p-vec2(e,0)), sdDrop(p+vec2(0,e))-sdDrop(p-vec2(0,e)))/(2.*e);
+  float gl=length(gn); gn=gl>1e-4?gn/gl:vec2(0.);
+  // 穹顶高度 → 斜率：边缘最陡
+  float t=clamp(-d/78.,0.,1.);
+  float h=sqrt(max(1.-(1.-t)*(1.-t),0.));
+  float slope=(1.-t)/max(h,0.18);
+  // 局部中心：按距离在两颗液滴中心之间插值
+  float w2=smoothstep(40.,-40.,(length(p-DC2)-DR2)-(length(p-DC)-DR));
+  vec2 cc=mix(DC,DC2,w2);
+  vec2 mag=(cc-p)*0.42*h;                // 中心放大
+  vec2 off=gn*min(slope,3.2)*34.;         // 边缘把外面折进来
+  float k2=(1.-t);
+  vec3 below=vec3(layer2(p+mag+off*(1.-0.30*k2)).r, layer2(p+mag+off).g, layer2(p+mag+off*(1.+0.38*k2)).b);
+  vec3 tint=mix(uFrontT,vec3(1.),.4);
+  vec3 g=below*mix(vec3(1.),tint,.10)+0.03;
+  float lit=max(dot(gn,L),0.), back=max(dot(gn,-L),0.);
+  g+=vec3(1.)*0.30*smoothstep(.45,0.,t)*pow(back,1.5);
+  g=mix(g,vec3(1.),pow(1.-t,5.)*0.28);
+  g=prism(g,d,gn,90.,0.55);
+  // 镜面高光（大滴、小滴各一）
+  vec2 hv=rot(0.70)*(p-(DC+vec2(-0.40,-0.46)*DR));
+  float hl=1.-smoothstep(0.55,1.,length(hv/vec2(28.,16.)));
+  vec2 hv2=rot(0.70)*(p-(DC2+vec2(-0.38,-0.44)*DR2));
+  hl=max(hl,1.-smoothstep(0.5,1.,length(hv2/vec2(12.,7.))));
+  g=mix(g,vec3(1.),hl*0.92);
+  float rim=smoothstep(3.,0.5,abs(d+1.6));
+  g=mix(g,vec3(1.),rim*(0.25+0.75*pow(lit,1.3)+0.5*pow(back,2.)));
+  return mix(c,g,cov);
+}
+
+vec4 renderApp(vec2 p){
+  float db=sdBody(p);
+  // 图标投影（macOS：向下、柔和）
+  float sh=shadowOf(db-0.-(-12.)*0.+0.,1.)*0.;
+  float s1=(1.-smoothstep(-22.,30.,sdBody(p-vec2(0.,12.))))*0.30;
+  float s2=(1.-smoothstep(-6.,8.,sdBody(p-vec2(0.,3.))))*0.16;
+  float shA=clamp(s1+s2,0.,1.);
+  float cov=clamp(.5-db,0.,1.);
+  vec4 shadow=vec4(0.,0.,0.,shA);
+  if(cov<=0.) return shadow;
+
+  vec3 c=layer2(p);
+  if(uSimple<.5) c=dropLayer(p,c);
+  // 底板边缘：Tahoe 式镜面边光（左上强、右下次之）
+  vec2 bn=gradOf(0,p);
+  float lit=max(dot(bn,L),0.), back=max(dot(bn,-L),0.);
+  float rim=smoothstep(4.,0.5,abs(db+2.2));
+  c=prism(c,db,bn,26.,0.16);
+  c=mix(c,vec3(1.),rim*uRimK*(0.18+0.62*pow(lit,1.4)+0.40*pow(back,1.6)));
+  // 内侧一圈极浅暗边，给底板厚度
+  c*=1.-0.06*smoothstep(-28.,0.,db)*(1.-rim);
+  vec4 body=vec4(c,1.)*cov;
+  return body+shadow*(1.-cov);
+}
+
+// ---------- 文件图标：macOS 文档图标规范（白纸 + 折角 + 中央应用图标 + 底部类型名）----------
+const vec2 PCt=vec2(512.,512.); const vec2 PHf=vec2(330.,440.); const float PF=196.;
+float sdPaper(vec2 p){ return sdPageShape(p-PCt,PHf,40.,PF); }
+vec4 renderFile(vec2 p){
+  float d=sdPaper(p);
+  float s1=(1.-smoothstep(-16.,26.,sdPaper(p-vec2(0.,10.))))*0.22;
+  float s2=(1.-smoothstep(-3.,4.,sdPaper(p-vec2(0.,2.))))*0.18;
+  vec4 shadow=vec4(0.,0.,0.,clamp(s1+s2,0.,1.));
+  float cov=clamp(.5-d,0.,1.);
+  if(cov<=0.) return shadow;
+  vec2 q=p-PCt;
+  float ty=(q.y+PHf.y)/(2.*PHf.y);
+  vec3 c=mix(vec3(1.),vec3(.955,.962,.975),ty);
+  // 折角下方的投影
+  vec2 k=vec2(PHf.x,-PHf.y);
+  float diag=dot(q-(k+vec2(-PF,0.)),normalize(vec2(1.,-1.)));
+  float inFlap=step(k.x-PF,q.x)*step(q.y,k.y+PF);
+  float flapD=max(max((k.x-PF)-q.x, q.y-(k.y+PF)), diag);
+  float fcv=clamp(.5-flapD,0.,1.);
+  vec2 sp=q-vec2(-10.,14.);
+  float flapS=max(max((k.x-PF)-sp.x, sp.y-(k.y+PF)), dot(sp-(k+vec2(-PF,0.)),normalize(vec2(1.,-1.))));
+  c*=1.-(1.-smoothstep(-6.,30.,flapS))*0.14*(1.-fcv);
+  vec3 fc=mix(vec3(.985,.988,.995),vec3(.89,.905,.93),clamp((-diag)/(PF*0.7),0.,1.));
+  c=mix(c,fc,fcv);
+  // 中央应用图标（缩放渲染）
+  float S=0.56; vec2 ac=vec2(512.,470.);
+  vec2 ap=(p-ac)/S+C0;
+  vec4 a=renderApp(ap);
+  c=c*(1.-a.a)+a.rgb;
+  // 类型名
+  vec2 tuv=(p-vec2(512.-240.,800.-70.))/vec2(480.,140.);
+  float tx=(tuv.x>=0.&&tuv.x<=1.&&tuv.y>=0.&&tuv.y<=1.)?texture(uText,tuv).a:0.;
+  c=mix(c,uLabel,tx);
+  // 纸边：极细描边
+  c=mix(c,c*0.80,smoothstep(2.2,0.,abs(d+0.9))*0.55);
+  vec4 paper=vec4(c,1.)*cov;
+  return paper+shadow*(1.-cov);
+}
+
+void main(){
+  vec4 acc=vec4(0.); float n=uSS;
+  for(float i=0.;i<4.;i++){ if(i>=n) break;
+    for(float j=0.;j<4.;j++){ if(j>=n) break;
+      vec2 frag=gl_FragCoord.xy+(vec2(i,j)+.5)/n-.5;
+      vec2 p=vec2(frag.x,uRes.y-frag.y)*(1024./uRes.x);
+      acc+= uMode==0 ? renderApp(p) : renderFile(p);
+    }}
+  outColor=acc/(n*n);
+}
+</script>
+<script>
+const Q=new URLSearchParams(location.search);
+const mode=Q.get('mode')==='file'?1:0, size=+(Q.get('size')||1024), ss=+(Q.get('ss')||2), pal=+(Q.get('pal')||0);
+const hex=h=>[parseInt(h.slice(1,3),16)/255,parseInt(h.slice(3,5),16)/255,parseInt(h.slice(5,7),16)/255];
+const PALS=[
+ // 0 默认·蓝：系统蓝底 + 白玻璃
+ {BgT:'#5fb2ff',BgB:'#1462f0',BackT:'#bfe6ff',BackB:'#8cc8ff',BackA:.42,FrontT:'#ffffff',FrontB:'#f2f7ff',FrontA:.42,Ink:'#2f74f5',InkA:.88,Label:'#2f74f5',Rim:.85},
+ // 1 浅色：白底 + 蓝色玻璃
+ {BgT:'#ffffff',BgB:'#e6ebf3',BackT:'#a9dcff',BackB:'#5fb4ff',BackA:.62,FrontT:'#5aa8ff',FrontB:'#1f64f2',FrontA:.58,Ink:'#ffffff',InkA:.92,Label:'#2f74f5',Rim:.9},
+ // 2 珊瑚红：PDF 识别色
+ {BgT:'#ff8a6e',BgB:'#e8323a',BackT:'#ffd9c9',BackB:'#ffb19a',BackA:.42,FrontT:'#ffffff',FrontB:'#fff4f1',FrontA:.42,Ink:'#ec4a43',InkA:.88,Label:'#e8443e',Rim:.85},
+ // 3 深色：近黑底 + 蓝色玻璃（macOS 深色图标）
+ {BgT:'#3a3c44',BgB:'#121317',BackT:'#5aa0ff',BackB:'#2c5fd0',BackA:.55,FrontT:'#6db4ff',FrontB:'#2a6af0',FrontA:.50,Ink:'#ffffff',InkA:.92,Label:'#2f74f5',Rim:.65},
+];
+const P=PALS[pal]||PALS[0];
+const cv=document.getElementById('c'); cv.width=cv.height=size; cv.style.width=cv.style.height=size+'px';
+const gl=cv.getContext('webgl2',{premultipliedAlpha:true,alpha:true,preserveDrawingBuffer:true});
+const vs=`#version 300 es
+in vec2 a; void main(){gl_Position=vec4(a,0.,1.);}`;
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));return o;}
+const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,vs));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,document.getElementById('fs').textContent.trim()));gl.linkProgram(pr);
+if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(pr));
+gl.useProgram(pr);
+const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+const al=gl.getAttribLocation(pr,'a');gl.enableVertexAttribArray(al);gl.vertexAttribPointer(al,2,gl.FLOAT,false,0,0);
+const U=n=>gl.getUniformLocation(pr,n);
+gl.uniform2f(U('uRes'),size,size);gl.uniform1f(U('uSS'),ss);gl.uniform1i(U('uMode'),mode);
+for(const k of ['BgT','BgB','BackT','BackB','FrontT','FrontB','Ink','Label'])gl.uniform3fv(U('u'+k),hex(P[k]));
+gl.uniform1f(U('uBackA'),P.BackA);gl.uniform1f(U('uFrontA'),P.FrontA);gl.uniform1f(U('uInkA'),P.InkA);gl.uniform1f(U('uRimK'),P.Rim);
+const tc=document.createElement('canvas');tc.width=480;tc.height=140;const x=tc.getContext('2d');
+x.fillStyle='#fff';x.font='800 118px "SF Pro Display","Inter","Noto Sans CJK SC","Segoe UI",sans-serif';x.textAlign='center';x.textBaseline='middle';
+x.letterSpacing='4px';x.fillText('PDF',240,76);
+const tx=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tx);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,tc);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+gl.uniform1i(U('uText'),0);
+gl.uniform1f(U('uSimple'),+(Q.get('simple')||0));gl.uniform1f(U('uBeam'),P.Beam??0.);gl.uniform3fv(U('uSun'),hex(P.Sun||'#ffd166'));
+gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+gl.drawArrays(gl.TRIANGLES,0,3);gl.finish();
+document.title='done';
+</script></body></html>

@@ -8,7 +8,7 @@
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 
 SpeechPlayer& Application::Speech(){
     if(speech_)return *speech_;
@@ -26,7 +26,7 @@ SpeechPlayer& Application::Speech(){
     return *speech_;
 }
 
-bool Application::CanReadAloud()const{return loaded_&&!home_&&mode_!=3&&!window_.DialogActive();}
+bool Application::CanReadAloud()const{return loaded_&&!home_&&mode_!=3&&!DialogActive();}
 
 void Application::ReadAloud(bool toEnd){
     if(!CanReadAloud()||info_.pages.empty())return;
@@ -167,7 +167,7 @@ void Application::ShowReadMenu(){
     const std::wstring current=Wide(settings_.speechVoice);
     menu.AddItem(L"自动（按文字选中文 / 英文语音）",[this]{ReadVoice(L"");}).RadioGroup(L"voice").Checked(current.empty());
     for(const auto& v:InstalledVoices())menu.AddItem(v.name,[this,id=v.id]{ReadVoice(id);}).RadioGroup(L"voice").Checked(current==v.id);
-    menu.PopupTo(*moreButton_);
+    menus_.Open(menu,*moreButton_);
 }
 
 // 冒烟：LPDF_SPEECH_SMOKE 指定输出目录（测试同时设置 LPDF_SPEECH_WAV，语音写入文件、不出声）。
@@ -202,12 +202,13 @@ void Application::SpeechSmoke(const fs::path& dir,int step,int waited){
         {std::wstring pages;for(int p:aloudPages_)pages+=(pages.empty()?L"":L",")+std::to_wstring(p);report(L"visited="+pages);}
         report(L"finished.status="+std::wstring(has(L"朗读完毕")));report(L"cleared="+std::wstring(canvas_->SpeechPage()<0?L"1":L"0"));
         report(L"followed="+std::wstring(page_==static_cast<int>(info_.pages.size())-1?L"1":L"0"));
-        Page(0,true);ReadAloud(false);
+        // 写 WAV 比实时快得多：第二轮用最慢语速，保证跳句后的检查点落在朗读结束之前（否则本页已读完、无从验证跳句与停止）。
+        Page(0,true);Speech().Rate(-10);ReadAloud(false);
         return later(.2f,3,0);
     case 3:
         if(aloud_.index<0)return later(.1f,3,waited+1);
         ReadSkip(2);
-        return later(.2f,4,0);
+        return later(.05f,4,0);
     case 4:
         if(aloud_.index<2)return later(.05f,4,waited+1);
         report(L"skip.index="+std::to_wstring(aloud_.index));

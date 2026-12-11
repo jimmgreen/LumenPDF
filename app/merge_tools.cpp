@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cwchar>
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 std::wstring_view KindName(InputFileKind kind){
     switch(kind){case InputFileKind::Pdf:return L"PDF";case InputFileKind::Word:return L"Word";
@@ -185,6 +185,17 @@ void Application::Merge(bool exportFile){
     const fs::path output=exportFile?destination:temporary->path/L"合并预览.pdf";
     auto action=[this,inputs,options,bookmarks,temporary,output,destination,exportFile]{
         BeginMergeProgress(inputs.size(),exportFile,output);const auto progress=mergeProgress_;
+        // 生成预览：液态玻璃整页换页（sweep）。合并期间页面收向「生成预览」按钮，成功后一道波从按钮下开出、
+        // 旧页沿波前切开、合并预览在后面；失败 / 取消 / 要密码时页面直接放开。关闭动效或设备不支持时 Sweep 返回空，照旧立即切换。
+        auto sweep=std::make_shared<lg::SweepDone>();
+        auto sweepChange=std::make_shared<std::function<void()>>();
+        if(!exportFile&&!busy_&&glassHost_&&previewButton_&&glassHost_->CanSweep()){   // busy_ 时 Task 不会启动、回调不来，不能先收拢页面
+            lg::SweepOptions sweepOptions;sweepOptions.control=previewButton_->AbsoluteBounds();sweepOptions.from=lg::SweepFrom::Center;
+            *sweep=glassHost_->Sweep(sweepOptions,[sweepChange]{if(*sweepChange)(*sweepChange)();});
+            // BeginDocument 已切到阅读页（空白欢迎页）：换页期间留在合并列表，让收拢的是这一页，波过后才露出预览。
+            if(*sweep)Mode(3);
+        }
+        auto endSweep=[sweep](bool ok){if(!*sweep)return;auto done=std::move(*sweep);*sweep=nullptr;done(ok);};
         Task(L"准备合并",[inputs,options,bookmarks,output,exportFile,progress](Engine& e,const Cancel& cancel){
             std::vector<MergeInput> converted;converted.reserve(inputs.size());
             for(size_t i=0;i<inputs.size();++i){
@@ -199,20 +210,28 @@ void Application::Merge(bool exportFile){
             // Save publishes atomically. Do not reinterpret a successful export
             // as cancelled if the user presses Cancel after that commit point.
             if(!exportFile){e.document.Open(output);e.open=true;}
-        },[this,temporary,destination,exportFile,progress]{
-            if(progress!=mergeProgress_)return;
+        },[this,temporary,destination,exportFile,progress,sweep,sweepChange,endSweep]{
+            if(progress!=mergeProgress_){endSweep(false);return;}
             FinishMergeProgress(MergeOutcome::Complete,exportFile?L"已导出："+destination.wstring():L"预览已生成；请检查分页、字体和顺序后另存为。");
-            if(exportFile){status_->Text(L"合并导出完成："+destination.filename().wstring());exportButton_->Flash(StatusTone::Success);}
-            else{preview_=temporary;previewFiles_=queue_.size();source_.clear();home_=false;name_->Text(L"合并预览.pdf");Mode(0);Page(0,true);UpdateTitle();status_->Text(L"合并预览已就绪，请检查分页与字体后保存；也可以返回合并列表调整。");}
-        },[this,progress]{
+            if(exportFile){status_->Text(L"合并导出完成："+destination.filename().wstring());exportButton_->Flash();return;}
+            auto show=[this,temporary,progress]{
+                if(progress!=mergeProgress_)return;
+                preview_=temporary;previewFiles_=queue_.size();source_.clear();home_=false;name_->Text(L"合并预览.pdf");Mode(0);Page(0,true);UpdateTitle();status_->Text(L"合并预览已就绪，请检查分页与字体后保存；也可以返回合并列表调整。");
+            };
+            if(*sweep){*sweepChange=show;endSweep(true);}   // 波出发时（新页须在 change 返回时就在）才切到预览
+            else show();
+        },[this,progress,endSweep]{
+            endSweep(false);
             if(progress!=mergeProgress_)return;
             FinishMergeProgress(MergeOutcome::Failed,L"此文件需要 PDF 密码，请在右侧填写密码后重试；目标文件未替换。");
-            window_.Alert(L"需要 PDF 密码",L"请为处理失败的文件填写打开密码后重新运行。");
-        },[this,progress](std::wstring error){
+            Alert(L"需要 PDF 密码",L"请为处理失败的文件填写打开密码后重新运行。");
+        },[this,progress,endSweep](std::wstring error){
+            endSweep(false);
             if(progress!=mergeProgress_)return;
             error=FriendlyConversionError(std::move(error));FinishMergeProgress(MergeOutcome::Failed,error);status_->Text(L"合并未完成，请查看上方错误详情。");
-            window_.Alert(L"转换或合并失败",error);
-        },[this,progress]{
+            Alert(L"转换或合并失败",error);
+        },[this,progress,endSweep]{
+            endSweep(false);
             if(progress!=mergeProgress_)return;
             FinishMergeProgress(MergeOutcome::Cancelled,L"任务已取消，原文件和已有目标文件未改写。");status_->Text(L"任务已取消，原文件保持不变。");
         });

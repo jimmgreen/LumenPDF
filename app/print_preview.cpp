@@ -4,7 +4,7 @@
 #include "ui.h"
 #include "core/platform.h"
 #include "core/signature.h"
-#include <lumen/Dialog.h>
+#include "dialog_spec.h"
 #include <wrl/client.h>
 #include <algorithm>
 #include <chrono>
@@ -13,7 +13,7 @@
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 // 纸面预览：深色底板上按比例居中显示一面纸，带投影。
 class SheetPreview final:public Control{
@@ -25,12 +25,15 @@ public:
     std::wstring AutomationName()const override{return L"打印预览";}
 protected:
     Size Measure(Size,const Theme&)override{return {w_,h_};}
-    void Draw(Painter& p,const Theme&)override{
-        p.FillRoundedRect(absolute_,8,Color::Hex(0x262626));
+    void Draw(Painter& p,const Theme& theme)override{
+        // 预览井：玻璃卡片里一块下凹的浅槽（深色压暗、浅色压一层雾蓝），纸张浮在上面。
+        const bool dark=lg::PageOf(*this,theme).dark;
+        p.FillRoundedRect(absolute_,18,dark?Color::Hex(0x000000,.22f):Color::Hex(0x1b2140,.06f));
+        p.StrokeRoundedRect(absolute_.Inset(.5f,.5f),18,dark?Color::Hex(0xffffff,.08f):Color::Hex(0xffffff,.7f),1);
         const auto box=absolute_.Inset(16,16);
         if(pixels_.bgra.empty()){
             const float f=std::min(box.w/210.0f,box.h/297.0f),w=210*f,h=297*f;
-            p.FillRoundedRect({box.x+(box.w-w)/2,box.y+(box.h-h)/2,w,h},2,Color::Hex(0x363636));
+            p.FillRoundedRect({box.x+(box.w-w)/2,box.y+(box.h-h)/2,w,h},2,dark?Color::Hex(0xffffff,.10f):Color::Hex(0xffffff,.8f));
             return;
         }
         if(!bitmap_||device_!=p.DeviceIdentity()){
@@ -39,7 +42,7 @@ protected:
         if(!bitmap_)return;
         const float f=std::min(box.w/pixels_.width,box.h/pixels_.height);
         const float w=pixels_.width*f,h=pixels_.height*f,x=box.x+(box.w-w)/2,y=box.y+(box.h-h)/2;
-        p.FillRoundedRect({x+2,y+3,w,h},2,Color::Hex(0x121212));
+        p.FillRoundedRect({x+1,y+3,w,h},3,Color::Hex(0x000000,dark?.45f:.12f));
         p.DrawBitmap(bitmap_.Get(),{x,y,w,h},true);
     }
     bool HitTransparent()const noexcept override{return true;}
@@ -51,87 +54,118 @@ constexpr int kPreviewLongSide=760;   // 约为预览框高度的 2 倍，高 DP
 }
 
 struct PrintPreviewState {
-    ComboBox *range{},*orient{},*nup{},*parity{},*side{};TextBox* custom{};
-    CheckBox *annotations{},*gray{},*reverse{},*fit{},*rotate{},*booklet{};
-    SheetPreview* view{};Label *position{},*summary{},*paper{};Button *prev{},*next{};
+    ui::Choice *range{},*orient{},*nup{},*parity{},*side{};lg::TextBox* custom{};
+    ui::Check *annotations{},*gray{},*reverse{},*fit{},*rotate{},*booklet{};
+    SheetPreview* view{};ui::TextLabel *position{},*summary{},*paper{};ui::PdfButton *prev{},*next{},*prefs{};
     PrintSettings settings;std::vector<PrintSheet> sheets;int sheet{};bool landscape{};std::wstring error;
     bool open{true},ready{};int renders{};
     std::shared_ptr<std::atomic<uint64_t>> latest=std::make_shared<std::atomic<uint64_t>>(0);
 };
 
 void Application::PrintOptions(){
-    if(!loaded_||busy_||window_.DialogActive())return;
+    if(!loaded_||busy_||DialogActive())return;
     const int count=static_cast<int>(info_.pages.size());if(count<=0)return;
     auto st=std::make_shared<PrintPreviewState>();st->settings=printSettings_;printPreview_=st;
     // 预览 + 选项并排需要比“宽”档（560）更宽的卡片。
-    auto dialog=std::make_unique<Dialog>();
-    dialog->Title(L"打印预览").Message(L"预览与实际打印使用同一套排版计算。下一步在系统对话框中确认打印机与份数；在那里更改纸张大小或方向，输出会与预览不同。");
-    dialog->CardWidth(780);
+    DialogSpec dialog;
+    dialog.title=L"打印预览";dialog.message=L"预览与实际打印使用同一套排版计算。纸张来源、双面、打印质量可在“打印机首选项…”中设置，预览随之更新；下一步在系统对话框中确认打印机与份数。";
     auto content=[this,st](Panel& p){
         const auto& s=st->settings;
         auto& main=p.Add<Row>();main.Spacing(18);main.AlignCross(CrossAlign::Start);
         auto& left=main.Add<Column>();left.Spacing(6);
         st->view=&left.Add<SheetPreview>(290.0f,352.0f);
         auto& nav=left.Add<Row>();nav.Spacing(6);nav.AlignCross(CrossAlign::Center);
-        st->prev=&nav.Add<Button>(L"‹",ButtonKind::Subtle);st->prev->AccessibleName(L"上一面").ToolTip(L"上一面");
-        st->position=&nav.Add<Label>(L"",TextRole::Caption);st->position->Grow();
-        st->next=&nav.Add<Button>(L"›",ButtonKind::Subtle);st->next->AccessibleName(L"下一面").ToolTip(L"下一面");
+        st->prev=&nav.Add<ui::PdfButton>(L"‹",ButtonKind::Subtle);st->prev->AccessibleName(L"上一面").ToolTip(L"上一面");
+        st->position=&nav.Add<ui::TextLabel>(L"",TextRole::Caption);st->position->Grow();
+        st->next=&nav.Add<ui::PdfButton>(L"›",ButtonKind::Subtle);st->next->AccessibleName(L"下一面").ToolTip(L"下一面");
 
         auto& right=main.Add<Column>();right.Spacing(8);right.Grow();
         auto row=[&](const wchar_t* label)->Row&{
             auto& r=right.Add<Row>();r.Spacing(8);r.AlignCross(CrossAlign::Center);
-            r.Add<Label>(label,TextRole::Caption).Secondary(true).MinSize({56,30});return r;
+            r.Add<ui::TextLabel>(label,TextRole::Caption).Secondary(true).MinSize({56,30});return r;
         };
-        st->range=&row(L"页码").Add<ComboBox>().AddItems({L"全部页面",L"当前页（第 "+std::to_wstring(page_+1)+L" 页）",L"自定义页码"}).SelectedIndex(std::clamp(s.rangeMode,0,2));
+        st->range=&row(L"页码").Add<ui::Choice>().AddItems({L"全部页面",L"当前页（第 "+std::to_wstring(page_+1)+L" 页）",L"自定义页码"}).SelectedIndex(std::clamp(s.rangeMode,0,2));
         st->range->Grow();
         auto& customRow=row(L"");
-        st->custom=&customRow.Add<TextBox>();st->custom->Placeholder(L"例如 1-3,5,8").Text(s.range);st->custom->Grow();
-        st->orient=&row(L"方向").Add<ComboBox>().AddItems({L"自动（按版面选择）",L"纵向",L"横向"}).SelectedIndex(std::clamp(s.orientation,0,2));
+        st->custom=&customRow.Add<lg::Input>(L"",lg::InputSize::Small);st->custom->Placeholder(L"例如 1-3,5,8").Text(s.range);st->custom->Grow();
+        st->orient=&row(L"方向").Add<ui::Choice>().AddItems({L"自动（按版面选择）",L"纵向",L"横向"}).SelectedIndex(std::clamp(s.orientation,0,2));
         st->orient->Grow();
         int at=0;for(int i=0;i<6;++i)if(kPerSheet[i]==s.pagesPerSheet)at=i;
-        st->nup=&row(L"每面").Add<ComboBox>().AddItems({L"1 页",L"2 页",L"4 页",L"6 页",L"9 页",L"16 页"}).SelectedIndex(at);st->nup->Grow();
-        st->parity=&row(L"范围").Add<ComboBox>().AddItems({L"全部页面",L"仅奇数页（文档页码）",L"仅偶数页（文档页码）"}).SelectedIndex(std::clamp(s.parity,0,2));st->parity->Grow();
+        st->nup=&row(L"每面").Add<ui::Choice>().AddItems({L"1 页",L"2 页",L"4 页",L"6 页",L"9 页",L"16 页"}).SelectedIndex(at);st->nup->Grow();
+        st->parity=&row(L"范围").Add<ui::Choice>().AddItems({L"全部页面",L"仅奇数页（文档页码）",L"仅偶数页（文档页码）"}).SelectedIndex(std::clamp(s.parity,0,2));st->parity->Grow();
         auto& bookletRow=row(L"小册子");
-        st->booklet=&bookletRow.Add<CheckBox>(L"");st->booklet->Checked(s.booklet);st->booklet->AccessibleName(L"小册子排版").ToolTip(L"对折装订：每张纸两面各放两页，自动排序（覆盖每面页数）");
-        st->side=&bookletRow.Add<ComboBox>().AddItems({L"双面打印机",L"仅正面（手动双面第 1 步）",L"仅背面（手动双面第 2 步）"}).SelectedIndex(std::clamp(s.bookletSide,0,2));st->side->Grow();
-        auto pair=[&](CheckBox*& a,const wchar_t* la,bool va,const wchar_t* ta,CheckBox*& b,const wchar_t* lb,bool vb,const wchar_t* tb){
+        st->booklet=&bookletRow.Add<ui::Check>(L"");st->booklet->Checked(s.booklet);st->booklet->AccessibleName(L"小册子排版").ToolTip(L"对折装订：每张纸两面各放两页，自动排序（覆盖每面页数）");
+        st->side=&bookletRow.Add<ui::Choice>().AddItems({L"双面打印机",L"仅正面（手动双面第 1 步）",L"仅背面（手动双面第 2 步）"}).SelectedIndex(std::clamp(s.bookletSide,0,2));st->side->Grow();
+        auto pair=[&](ui::Check*& a,const wchar_t* la,bool va,const wchar_t* ta,ui::Check*& b,const wchar_t* lb,bool vb,const wchar_t* tb){
             auto& r=right.Add<Row>();r.Spacing(16);
-            a=&r.Add<CheckBox>(la);a->Checked(va);a->ToolTip(ta);a->MinSize({150,28});
-            b=&r.Add<CheckBox>(lb);b->Checked(vb);b->ToolTip(tb);
+            a=&r.Add<ui::Check>(la);a->Checked(va);a->ToolTip(ta);a->MinSize({150,28});
+            b=&r.Add<ui::Check>(lb);b->Checked(vb);b->ToolTip(tb);
         };
         pair(st->annotations,L"打印批注",s.annotations,L"取消后只打印页面内容；表单中可见的内容始终保留",st->gray,L"灰度",s.grayscale,L"按亮度转为灰度");
         pair(st->reverse,L"逆序",s.reverse,L"从最后一页开始打印",st->fit,L"适合纸张",s.fitToPaper,L"取消后只缩小超出纸张的页面，不放大");
         auto& r3=right.Add<Row>();
-        st->rotate=&r3.Add<CheckBox>(L"自动旋转页面");st->rotate->Checked(s.autoRotate);st->rotate->ToolTip(L"页面与格子方向不一致时旋转 90° 以占满空间");
-        st->summary=&right.Add<Label>(L"",TextRole::Caption);
-        st->paper=&right.Add<Label>(L"正在读取默认打印机的纸张…",TextRole::Caption);st->paper->Secondary(true);
+        st->rotate=&r3.Add<ui::Check>(L"自动旋转页面");st->rotate->Checked(s.autoRotate);st->rotate->ToolTip(L"页面与格子方向不一致时旋转 90° 以占满空间");
+        st->summary=&right.Add<ui::TextLabel>(L"",TextRole::Caption);
+        st->paper=&right.Add<ui::TextLabel>(L"正在读取默认打印机的纸张…",TextRole::Caption);st->paper->Secondary(true);st->paper->Wrap(true);
+        // #13：打印机驱动自己的首选项（纸张来源、双面、打印质量、省墨……），确定后预览按新纸张重排。
+        auto& prefsRow=right.Add<Row>();prefsRow.Spacing(8);prefsRow.AlignCross(CrossAlign::Center);
+        st->prefs=&prefsRow.Add<ui::PdfButton>(L"打印机首选项…",ButtonKind::Standard);
+        st->prefs->Glyph(glyph::kPrint).Height(32);st->prefs->ToolTip(L"打开打印机驱动的设置：纸张来源、双面、打印质量等。取消则保持当前设置").AccessibleName(L"打印机首选项");
 
         // 控件全部创建后再连接事件，避免初始化时回调访问未创建的控件。
         auto refresh=[this]{PrintPreviewRefresh();};
         st->prev->OnClick([this]{PrintPreviewStep(-1);});st->next->OnClick([this]{PrintPreviewStep(1);});
+        st->prefs->OnClick([this]{PrintPreferences();});
         for(auto* c:{st->range,st->orient,st->nup,st->parity,st->side})c->OnSelectionChanged([refresh](ptrdiff_t,ptrdiff_t){refresh();});
         for(auto* c:{st->annotations,st->gray,st->reverse,st->fit,st->rotate,st->booklet})c->OnToggled([refresh](bool){refresh();});
         st->custom->OnTextChanged([refresh](std::wstring_view){refresh();});
         st->ready=true;
     };
-    content(*dialog);
-    dialog->PrimaryButton(L"选择打印机…").CloseButton(L"取消");
-    dialog->OnResult([this,st](DialogResult result){
+    dialog.content=content;
+    dialog.primary={L"选择打印机…",{}};dialog.close={L"取消",{}};
+    dialog.on_result=[this,st](DialogResult result){
         if(result==DialogResult::Primary&&printPreview_==st){AcceptPrintPreview(false);return;}
         st->open=false;if(printPreview_==st)printPreview_.reset();
-    });
-    window_.ShowDialog(std::move(dialog));
+    };
+    ShowDialog(std::move(dialog),800);
     PrintPreviewRefresh();
     // 纸张：先用上次的结果，同时在工作线程重新查询默认打印机（网络打印机可能较慢）。
     auto post=window_.Dispatcher();auto alive=alive_;
     worker_->Submit([this,post,alive,st](Engine&){
-        auto paper=std::make_shared<PaperInfo>(QueryPaper());
+        auto paper=std::make_shared<PaperInfo>(QueryPaper(st->settings.printer,st->settings.devMode));
         post.Post([this,alive,st,paper]{
             if(!alive->load())return;
             const bool changed=!printPaper_||printPaper_->width!=paper->width||printPaper_->height!=paper->height||printPaper_->printer!=paper->printer
                 ||printPaper_->left!=paper->left||printPaper_->top!=paper->top||printPaper_->right!=paper->right||printPaper_->bottom!=paper->bottom;
             printPaper_=*paper;
             if(st->open&&printPreview_==st)PrintPreviewRefresh(changed);
+        });
+    },false);
+}
+
+void Application::PrintPreferences(){
+    auto st=printPreview_;if(!st||!st->open||!st->ready)return;
+    PrintPreviewRefresh(false);
+    std::wstring printer=st->settings.printer;
+    if(printer.empty())printer=printPaper_&&!printPaper_->printer.empty()?printPaper_->printer:DefaultPrinterName();
+    if(printer.empty()){st->paper->Text(L"未找到打印机：请先在 Windows 设置中添加打印机");return;}
+    auto mode=printer==st->settings.printer?st->settings.devMode:std::vector<unsigned char>{};
+    const int before=st->landscape?2:1;
+    // 驱动对话框是模态的；取消时首选项与预览都保持不变。
+    if(!EditPrinterPreferences(static_cast<HWND>(window_.NativeHandle()),printer,mode,st->landscape))return;
+    if(!st->open||printPreview_!=st)return;
+    st->settings.printer=printer;st->settings.devMode=mode;
+    printSettings_.printer=printer;printSettings_.devMode=mode;
+    // 在驱动里改了方向：同步到预览的“方向”（会触发刷新）。
+    if(const int after=DevModeOrientation(mode);after&&after!=before)st->orient->SelectedIndex(after);
+    st->paper->Text(L"正在读取 "+printer+L" 的纸张…");
+    auto post=window_.Dispatcher();auto alive=alive_;
+    worker_->Submit([this,post,alive,st,printer,mode](Engine&){
+        auto paper=std::make_shared<PaperInfo>(QueryPaper(printer,mode));
+        post.Post([this,alive,st,paper]{
+            if(!alive->load())return;
+            printPaper_=*paper;
+            if(st->open&&printPreview_==st)PrintPreviewRefresh(true);
         });
     },false);
 }
@@ -218,9 +252,9 @@ void Application::AcceptPrintPreview(bool closeDialog){
     printSettings_=st->settings;
     const bool ok=!st->sheets.empty();const std::wstring why=st->error;
     st->open=false;printPreview_.reset();
-    if(closeDialog&&window_.DialogActive())window_.CloseDialog();
+    if(closeDialog&&DialogActive())CloseDialog();
     AfterDialog([this,ok,why]{
-        if(!ok){window_.Alert(L"没有可打印页面",why.empty()?L"请检查页码范围与奇偶页设置。":why);return;}
+        if(!ok){Alert(L"没有可打印页面",why.empty()?L"请检查页码范围与奇偶页设置。":why);return;}
         PrintExecute();
     });
 }
@@ -252,7 +286,7 @@ void Application::PrintPreviewSmoke(const fs::path& dir,int step,int waited,int 
     switch(step){
     case 0:
         PrintOptions();
-        if(!printPreview_||!window_.DialogActive()){fail(L"打印预览对话框未打开");return;}
+        if(!printPreview_||!DialogActive()){fail(L"打印预览对话框未打开");return;}
         report(L"paper="+std::wstring(printPreview_->paper->Text()));
         return go(1);
     case 1:
@@ -288,7 +322,7 @@ void Application::PrintPreviewSmoke(const fs::path& dir,int step,int waited,int 
         return later(1.0f,[this,dir]{PrintPreviewSmoke(dir,5,0,0);});
     }
     case 5:
-        if(busy_||window_.DialogActive()){
+        if(busy_||DialogActive()){
             if(waited>80){fail(L"打印任务超时");return;}
             later(.25f,[this,dir,waited]{PrintPreviewSmoke(dir,5,waited+1,0);});return;
         }

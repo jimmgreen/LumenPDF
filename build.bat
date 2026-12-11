@@ -15,6 +15,9 @@ set "PSModulePath=%ProgramFiles%\WindowsPowerShell\Modules;%SystemRoot%\system32
 %PS_EXE% -NoProfile -ExecutionPolicy Bypass -File "%ROOT%scripts\bootstrap.ps1" || exit /b 1
 cmake -S "%ROOT%." -B "%ROOT%build\app" -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
 cmake --build "%ROOT%build\app" || exit /b 1
+rem LPDF_TESTS：none = 只构建；正则 = 只跑名字匹配的 ctest（如 "canvas|form_ui"）；未设 = 全部。
+if "%LPDF_TESTS%"=="none" exit /b 0
+if defined LPDF_TESTS ctest --test-dir "%ROOT%build\app" --output-on-failure -R "%LPDF_TESTS%" || exit /b 1
+if defined LPDF_TESTS exit /b 0
 ctest --test-dir "%ROOT%build\app" --output-on-failure || exit /b 1
-
 

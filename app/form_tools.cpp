@@ -3,14 +3,14 @@
 #include "application.h"
 #include "ui.h"
 #include "core/signature.h"
-#include <lumen/Dialog.h>
-#include <lumen/Menu.h>
+#include "dialog_spec.h"
+#include "menu_spec.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 std::wstring FieldTitle(const FormField& f){
     if(!f.label.empty())return f.label;
@@ -20,7 +20,7 @@ std::wstring FieldTitle(const FormField& f){
 }
 
 void Application::FillField(int p,FormField f){
-    if(!loaded_||busy_||window_.DialogActive())return;
+    if(!loaded_||busy_||DialogActive())return;
     if(textEditor_.Active()){FinishText(true,[this,p,f]{FillField(p,f);});return;}
     if(f.readOnly){status_->Text(L"“"+FieldTitle(f)+L"”是只读字段");return;}
     switch(f.type){
@@ -39,9 +39,9 @@ void Application::FillField(int p,FormField f){
         }
         if(f.options.empty())menu.AddItem(L"没有可选项",{}).Disabled(true);
         if(f.type==FieldType::ComboBox&&f.editable){menu.AddSeparator();menu.AddItem(L"输入其它值…",[this,p,f]{EditFieldText(p,f,f.value);}).Glyph(ui::Text);}
-        if(!f.value.empty()){menu.AddSeparator();menu.AddItem(L"清空",[this,p,f]{ApplyField(p,f,L"",false);}).Glyph(icon::kClose);}
+        if(!f.value.empty()){menu.AddSeparator();menu.AddItem(L"清空",[this,p,f]{ApplyField(p,f,L"",false);}).Glyph(glyph::kClose);}
         const auto box=canvas_->FieldScreenRect(p,f.bounds);
-        menu.Popup(window_,{box.x,box.y+box.h+2});
+        menus_.Open(menu,lg::Point{box.x,box.y+box.h+2});
         return;
     }
     case FieldType::Text:EditFieldText(p,f,f.value);return;
@@ -60,7 +60,7 @@ void Application::FillField(int p,FormField f){
                     const float aspect=b.height>0?static_cast<float>(b.width)/b.height:3.0f;
                     float w=box.w,h=w/aspect;if(h>box.h){h=box.h;w=h*aspect;}
                     box={box.x+(box.w-w)/2,box.y+(box.h-h)/2,w,h};
-                }catch(...){window_.Alert(L"签名文件无法读取",L"请在“签名 → 管理签名”中删除后重新创建。");return;}
+                }catch(...){Alert(L"签名文件无法读取",L"请在“签名 → 管理签名”中删除后重新创建。");return;}
                 const float opacity=toolOpacities_[static_cast<size_t>(Tool::Image)];const auto style=toolStyles_[static_cast<size_t>(Tool::Image)];
                 Task(L"放置签名",[p,box,file,opacity,style](Engine& e,const Cancel&){e.document.AddAnnotation(p,Tool::Image,box,{},file,{},12,opacity,style);},
                     [this,p]{SelectCreated(p,false);status_->Text(L"签名已放入签名域（签名图像，不是证书数字签名）");});
@@ -72,7 +72,7 @@ void Application::FillField(int p,FormField f){
         menu.AddItem(L"手写新签名…",[this]{DrawSignature();}).Disabled(full).Glyph(ui::Ink);
         menu.AddItem(L"输入文字签名…",[this]{TypeSignature();}).Disabled(full).Glyph(ui::Text);
         const auto box=canvas_->FieldScreenRect(p,f.bounds);
-        menu.Popup(window_,{box.x,box.y+box.h+2});
+        menus_.Open(menu,lg::Point{box.x,box.y+box.h+2});
         return;
     }
     default:status_->Text(L"这个表单按钮需要脚本支持，本程序不执行 PDF 脚本");return;
@@ -80,8 +80,8 @@ void Application::FillField(int p,FormField f){
 }
 
 void Application::EditFieldText(int p,FormField f,std::wstring draft,std::wstring error){
-    if(!loaded_||busy_||window_.DialogActive())return;
-    struct Controls{TextBox* text{};};
+    if(!loaded_||busy_||DialogActive())return;
+    struct Controls{lg::TextBox* text{};};
     auto c=std::make_shared<Controls>();
     DialogSpec dialog;dialog.title=FieldTitle(f);
     std::wstring message=error.empty()?L"":L"⚠ "+error+L"\n";
@@ -92,10 +92,15 @@ void Application::EditFieldText(int p,FormField f,std::wstring draft,std::wstrin
     else message+=L"  ·  Enter 保存";
     dialog.message=message;dialog.size=DialogSize::Standard;dialog.default_button=f.multiline?DialogCommand::Auto:DialogCommand::Primary;
     dialog.content=[c,f,draft](Panel& panel){
-        c->text=&panel.Add<TextBox>();
-        c->text->Text(draft);c->text->Placeholder(f.type==FieldType::ComboBox?L"输入值":L"在此输入");c->text->AccessibleName(FieldTitle(f));
-        if(f.multiline){c->text->Multiline(true);c->text->WordWrap(true);c->text->MinSize({0,120});}
-        if(f.password)c->text->Password(true);
+        // 多行字段用 lg::Textarea：玻璃随行数长高（4–8 行），Enter 换行；单行 lg::Input 的玻璃只有一行高，
+        // 被 MinSize 撑高后投影按整框画，就成了输入条下面一大块怪阴影。
+        if(f.multiline){
+            auto& area=panel.Add<lg::Textarea>(f.type==FieldType::ComboBox?L"输入值":L"在此输入",4);area.MaxRows(8);
+            if(f.maxLength>0)area.Limit(static_cast<size_t>(f.maxLength));
+            c->text=&area;
+        }else c->text=&panel.Add<lg::Input>(L"",lg::InputSize::Small).Placeholder(f.type==FieldType::ComboBox?L"输入值":L"在此输入");
+        c->text->Text(draft);c->text->AccessibleName(FieldTitle(f));
+        if(f.password&&!f.multiline)c->text->Password(true);
         c->text->Focus();
     };
     dialog.primary={L"保存",{}};dialog.secondary={L"保存并下一项",{}};dialog.close={L"取消",{}};
@@ -110,7 +115,7 @@ void Application::EditFieldText(int p,FormField f,std::wstring draft,std::wstrin
         }
         ApplyField(p,f,value,result==DialogResult::Secondary);
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 
 void Application::ApplyField(int p,FormField f,std::wstring value,bool next){
@@ -133,14 +138,14 @@ void Application::ApplyField(int p,FormField f,std::wstring value,bool next){
     },{},[this,p,f,value,next](std::wstring error){
         const auto why=L"值未写入："+error;
         if(f.type==FieldType::Text||(f.type==FieldType::ComboBox&&f.editable))AfterDialog([this,p,f,value,why]{EditFieldText(p,f,value,why);},[this,why]{status_->Text(why);});
-        else window_.Alert(L"无法填写这个字段",L"值未写入："+error);
+        else Alert(L"无法填写这个字段",L"值未写入："+error);
     });
 }
 
 // 上一个对话框关闭动画结束（且没有任务在跑）后再执行；约 2 秒内仍不空闲则执行 fallback。
 // 用后台线程投递普通消息轮询，不用定时器——对话框动画期间 WM_TIMER 会被推迟。
 void Application::AfterDialog(std::function<void()> action,std::function<void()> fallback,int attempt){
-    if(!window_.DialogActive()&&!busy_){action();return;}
+    if(!DialogActive()&&!busy_){action();return;}
     if(attempt>=40){if(fallback)fallback();return;}
     auto post=window_.Dispatcher();auto alive=alive_;
     std::thread([this,post,alive,action=std::move(action),fallback=std::move(fallback),attempt]()mutable{
@@ -151,7 +156,7 @@ void Application::AfterDialog(std::function<void()> action,std::function<void()>
 
 void Application::ResetFormFields(){
     if(!loaded_||busy_||!info_.hasForm)return;
-    window_.Confirm(L"重置表单？",L"所有表单字段恢复为默认值（通常为空）。可以撤销。",[this](bool yes){
+    Confirm(L"重置表单？",L"所有表单字段恢复为默认值（通常为空）。可以撤销。",[this](bool yes){
         if(yes)Task(L"重置表单",[](Engine& e,const Cancel&){e.document.ResetForm();},[this]{status_->Text(L"表单已重置  ·  Ctrl+Z 撤销");});
     },L"重置",L"取消");
 }
@@ -167,7 +172,7 @@ void Application::FormSmoke(const fs::path& output,int step){
     auto next=[this,later,output,step](float delay){later(delay,[this,output,step]{FormSmoke(output,step+1);});};
     auto fail=[this,output](const wchar_t* why){
         status_->Text(std::wstring(L"表单冒烟失败：")+why);
-        FILE* file=nullptr;if(_wfopen_s(&file,(output.wstring()+L".fail.txt").c_str(),L"w, ccs=UTF-8")==0&&file){fwprintf(file,L"%ls | 状态栏：%ls | busy=%d dialog=%d page=%d\n",why,std::wstring(status_->Text()).c_str(),busy_?1:0,window_.DialogActive()?1:0,page_);fclose(file);}
+        FILE* file=nullptr;if(_wfopen_s(&file,(output.wstring()+L".fail.txt").c_str(),L"w, ccs=UTF-8")==0&&file){fwprintf(file,L"%ls | 状态栏：%ls | busy=%d dialog=%d page=%d\n",why,std::wstring(status_->Text()).c_str(),busy_?1:0,DialogActive()?1:0,page_);fclose(file);}
         closing_=true;window_.Close();};
     if(!loaded_||busy_){again(.3f);return;}
     auto fields=std::make_shared<std::vector<FormField>>();
@@ -195,31 +200,31 @@ void Application::FormSmoke(const fs::path& output,int step){
             auto name=find(L"name");if(!name){fail(L"缺少文本框");return;}
             // 文本框：打开编辑对话框验证其能正常显示，再按“保存并下一项”的同一路径提交。
             FillField(0,*name);
-            if(!window_.DialogActive()){fail(L"文本对话框未打开");return;}
-            window_.CloseDialog();
+            if(!DialogActive()){fail(L"文本对话框未打开");return;}
+            CloseDialog();
             ApplyField(0,*name,L"张三",true);   // 与点击“保存并下一项”相同：对话框仍在关闭时提交
             return next(1.5f);
         }
         case 3:{
             auto name=find(L"name");if(!name||name->value!=L"张三"){fail(L"文本框");return;}
             // “保存并下一项”应打开下一个字段（notes）的对话框。
-            if(!window_.DialogActive()){fail(L"未打开下一项");return;}
-            window_.CloseDialog();
+            if(!DialogActive()){fail(L"未打开下一项");return;}
+            CloseDialog();
             // 超长输入：应保留输入并重新打开对话框（不丢字）。
             ApplyField(0,*name,std::wstring(25,L'x'),false);
             return next(1.2f);
         }
         case 4:{
             auto name=find(L"name");if(!name||name->value!=L"张三"){fail(L"超长值被写入");return;}
-            if(!window_.DialogActive()){fail(L"超长值未重新打开对话框");return;}
-            window_.CloseDialog();
+            if(!DialogActive()){fail(L"超长值未重新打开对话框");return;}
+            CloseDialog();
             return next(1.0f);
         }
         case 5:{
-            if(window_.DialogActive()){fail(L"对话框未关闭");return;}
+            if(DialogActive()){fail(L"对话框未关闭");return;}
             auto account=find(L"account");
             if(!account||!account->readOnly){fail(L"缺少只读字段");return;}
-            FillField(0,*account);if(window_.DialogActive()){fail(L"只读字段打开了编辑框");return;}
+            FillField(0,*account);if(DialogActive()){fail(L"只读字段打开了编辑框");return;}
             Task(L"保存冒烟结果",[output](Engine& e,const Cancel&){e.document.Save(output);},[this]{closing_=true;window_.Close();});
             return;
         }

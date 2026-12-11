@@ -3,14 +3,14 @@
 #include "application.h"
 #include "clipboard_image.h"
 #include "ui.h"
-#include <lumen/TextBox.h>
+#include <lg/TextBox.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 fs::path ClipboardTempDir(){
     wchar_t temp[MAX_PATH]{};const DWORD n=GetTempPathW(MAX_PATH,temp);
@@ -20,12 +20,12 @@ fs::path ClipboardTempDir(){
 
 bool Application::PasteShortcut(){
     // 文本框 / 行内文字编辑 / 对话框中：交给它们处理（粘贴文字）。
-    if(window_.DialogActive()||textEditor_.Active()||dynamic_cast<TextBox*>(window_.Focused()))return false;
+    if(DialogActive()||textEditor_.Active()||dynamic_cast<lg::TextBox*>(window_.Focused()))return false;
     PasteFromClipboard(PasteIntent::Auto);return true;
 }
 
 void Application::PasteFromClipboard(PasteIntent requested){
-    if(busy_||window_.DialogActive())return;
+    if(busy_||DialogActive())return;
     if(textEditor_.Active()){FinishText(true,[this,requested]{PasteFromClipboard(requested);});return;}
     ClipboardContent clip;std::wstring error;
     if(!ReadClipboard(static_cast<HWND>(window_.NativeHandle()),ClipboardTempDir(),clip,error)){

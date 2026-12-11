@@ -1,6 +1,6 @@
 #include "application.h"
 #include "ui.h"
-#include <lumen/Dialog.h>
+#include "dialog_spec.h"
 #include <commdlg.h>
 #include <algorithm>
 #include <cmath>
@@ -8,7 +8,7 @@
 #include <sstream>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 std::wstring Name(Tool t){return ui::ToolName(t);}
 std::wstring Number(float n){std::wostringstream s;s<<n;return s.str();}
@@ -24,27 +24,26 @@ uint32_t ParseColor(std::wstring text){
     if(text.size()!=6||!std::all_of(text.begin(),text.end(),[](wchar_t c){return std::iswxdigit(c)!=0;}))throw std::runtime_error("color");
     return static_cast<uint32_t>(std::stoul(text,nullptr,16));
 }
-Button& Action(Panel& parent,std::wstring_view title,std::function<void()> fn,ButtonKind kind=ButtonKind::Standard){
-    return parent.Add<Button>(title,kind).Height(34).Role(TextRole::Caption).SizeClass(ButtonSize::Small)
-        .Glyph(ui::Glyph(title)).AccessibleName(title).OnClick(std::move(fn));
+ui::PdfButton& Action(Panel& parent,std::wstring_view title,std::function<void()> fn,ButtonKind kind=ButtonKind::Standard){
+    auto& b=parent.Add<ui::PdfButton>(title,kind);b.Glyph(ui::Glyph(title));b.AccessibleName(title);b.OnClick(std::move(fn));return b;
 }
 Column& Group(Panel& parent,std::wstring_view label){
     auto& group=parent.Add<Column>();group.Spacing(6);
-    group.Add<Label>(label,TextRole::Caption).Secondary(true);return group;
+    group.Add<ui::TextLabel>(label,TextRole::Caption).Secondary(true);return group;
 }
 constexpr int Endings[]{0,4,5};
 ptrdiff_t EndingIndex(int ending){for(int i=0;i<3;++i)if(Endings[i]==ending)return i;return -1;}
 }
 void Application::BuildAnnotationProperties(){
-    propLabel_=&properties_->Add<Label>(L"批注属性",TextRole::BodyStrong).MinSize({0,24});
+    propLabel_=&properties_->Add<ui::TextLabel>(L"批注属性",TextRole::BodyStrong).MinSize({0,24});
     propEmpty_=&properties_->Add<Column>();propEmpty_->Spacing(10);propEmpty_->Padding(0,12);propEmpty_->AlignCross(CrossAlign::Center);
-    propEmpty_->Add<IconView>(ui::Cursor).Box(48).IconSize(24).Background(Color::Hex(0x202020)).CornerRadius(12);
-    propEmpty_->Add<Label>(L"选中批注，精细调整",TextRole::BodyStrong).MinSize({0,24});
-    propEmpty_->Add<Label>(L"选择上方工具开始标记。\n颜色、线宽与透明度均可编辑。",TextRole::Caption).Wrap(true).Secondary(true).MinSize({208,40}).Alignment(Align::Center);
+    propEmpty_->Add<ui::IconBox>(ui::Cursor).Box(48).IconSize(24);
+    propEmpty_->Add<ui::TextLabel>(L"选中批注，精细调整",TextRole::BodyStrong).MinSize({0,24});
+    propEmpty_->Add<ui::TextLabel>(L"选择上方工具开始标记。\n颜色、线宽与透明度均可编辑。",TextRole::Caption).Wrap(true).Secondary(true).MinSize({208,40}).Alignment(Align::Center);
     propEditor_=&properties_->Add<Column>();propEditor_->Spacing(12);propEditor_->Visible(false);
-    propHint_=&propEditor_->Add<Label>(L"",TextRole::Caption).Wrap(true).Secondary(true).MinSize({0,48});
+    propHint_=&propEditor_->Add<ui::TextLabel>(L"",TextRole::Caption).Wrap(true).Secondary(true).MinSize({0,48});
     contentGroup_=&Group(*propEditor_,L"便签内容");
-    content_=&contentGroup_->Add<TextBox>().Multiline(true).Role(TextRole::Caption).AccessibleName(L"便签内容").MinSize({0,116});
+    content_=&contentGroup_->Add<lg::Textarea>();static_cast<lg::Textarea*>(content_)->Rows(4).Width(200);content_->AccessibleName(L"便签内容");
     editText_=&Action(*propEditor_,L"编辑文字",[this]{
         auto it=std::find_if(annotations_.begin(),annotations_.end(),[this](const auto& a){return a.id==annotation_;});
         if(it!=annotations_.end()){if(it->type==Tool::Text)BeginText(page_,*it);else if(it->type==Tool::Note)EditNote(page_,*it);else if(it->type==Tool::Stamp)EditStamp(page_,*it);}
@@ -57,27 +56,27 @@ void Application::BuildAnnotationProperties(){
         colorButtons_.push_back({&swatch,rgb});
     }
     auto& colorRow=colorGroup_->Add<Row>();colorRow.Spacing(8);
-    color_=&colorRow.Add<TextBox>().Text(L"#D33445").Role(TextRole::Caption).AccessibleName(L"批注颜色 HEX").Grow();
+    color_=&colorRow.Add<lg::Input>(L"",lg::InputSize::Small).Width(60).Text(L"#D33445").Role(TextRole::Caption).AccessibleName(L"批注颜色 HEX").Grow();
     Action(colorRow,L"调色",[this]{PickAnnotationColor(false);},ButtonKind::Subtle).AccessibleName(L"选择批注颜色").ToolTip(L"选择自定义颜色");
     auto& dimensions=propEditor_->Add<Row>();dimensions.Spacing(12);
     fontGroup_=&Group(dimensions,L"字号 · pt");fontGroup_->Grow();
-    size_=&fontGroup_->Add<TextBox>().Text(L"12").Role(TextRole::Caption).AccessibleName(L"批注字号");
+    size_=&fontGroup_->Add<lg::Input>(L"",lg::InputSize::Small).Width(60).Text(L"12").Role(TextRole::Caption).AccessibleName(L"批注字号");
     auto& alpha=Group(dimensions,L"不透明度 · %");alpha.Grow();
-    opacity_=&alpha.Add<TextBox>().Text(L"100").Role(TextRole::Caption).AccessibleName(L"批注不透明度");
+    opacity_=&alpha.Add<lg::Input>(L"",lg::InputSize::Small).Width(60).Text(L"100").Role(TextRole::Caption).AccessibleName(L"批注不透明度");
     strokeGroup_=&Group(*propEditor_,L"线宽 · pt / 线型");
     auto& strokeRow=strokeGroup_->Add<Row>();strokeRow.Spacing(8);
-    lineWidth_=&strokeRow.Add<TextBox>().Text(L"1.5").Role(TextRole::Caption).AccessibleName(L"批注线宽").Grow();
-    lineStyle_=&strokeRow.Add<ComboBox>().AddItems({L"实线",L"虚线"}).SelectedIndex(0).AccessibleName(L"批注线型").Grow();
+    lineWidth_=&strokeRow.Add<lg::Input>(L"",lg::InputSize::Small).Width(60).Text(L"1.5").Role(TextRole::Caption).AccessibleName(L"批注线宽").Grow();
+    lineStyle_=&strokeRow.Add<ui::Choice>().AddItems({L"实线",L"虚线",L"云线"}).SelectedIndex(0);lineStyle_->AccessibleName(L"批注线型").Grow();
     fillGroup_=&propEditor_->Add<Column>();fillGroup_->Spacing(6);
-    fill_=&fillGroup_->Add<CheckBox>(L"填充矩形");
+    fill_=&fillGroup_->Add<ui::Check>(L"填充矩形");
     auto& fillRow=fillGroup_->Add<Row>();fillRow.Spacing(8);
-    fillColor_=&fillRow.Add<TextBox>().Text(L"#FFE3E5").Role(TextRole::Caption).AccessibleName(L"填充颜色 HEX").Grow();
+    fillColor_=&fillRow.Add<lg::Input>(L"",lg::InputSize::Small).Width(60).Text(L"#FFE3E5").Role(TextRole::Caption).AccessibleName(L"填充颜色 HEX").Grow();
     Action(fillRow,L"调色",[this]{PickAnnotationColor(true);},ButtonKind::Subtle).AccessibleName(L"选择填充颜色").ToolTip(L"选择填充颜色");
     arrowGroup_=&propEditor_->Add<Column>();arrowGroup_->Spacing(6);
     auto& start=Group(*arrowGroup_,L"起点 / 终点");
     auto& ends=start.Add<Row>();ends.Spacing(8);
-    startEnding_=&ends.Add<ComboBox>().AddItems({L"无箭头",L"开放箭头",L"实心箭头"}).SelectedIndex(0).AccessibleName(L"箭头起点").Grow();
-    endEnding_=&ends.Add<ComboBox>().AddItems({L"无箭头",L"开放箭头",L"实心箭头"}).SelectedIndex(1).AccessibleName(L"箭头终点").Grow();
+    startEnding_=&ends.Add<ui::Choice>().AddItems({L"无箭头",L"开放箭头",L"实心箭头"}).SelectedIndex(0);startEnding_->AccessibleName(L"箭头起点").Grow();
+    endEnding_=&ends.Add<ui::Choice>().AddItems({L"无箭头",L"开放箭头",L"实心箭头"}).SelectedIndex(1);endEnding_->AccessibleName(L"箭头终点").Grow();
     applyProps_=&Action(*propEditor_,L"应用修改",[this]{Props();});
     imageRotate_=&Action(*propEditor_,L"图片旋转 90°",[this]{
         auto it=std::find_if(annotations_.begin(),annotations_.end(),[this](const auto& a){return a.id==annotation_;});
@@ -91,7 +90,7 @@ void Application::BuildAnnotationProperties(){
         const int p=page_;Task(L"旋转图片",[p,a](Engine& e,const Cancel&){e.document.UpdateAnnotation(p,a);});
     });
     deleteText_=&Action(*propEditor_,L"删除批注",[this]{DeleteAnnotation(page_,annotation_);},ButtonKind::Subtle);
-    properties_->Add<Label>(L"拖动移动 · 控制点调整\nDelete 删除 · Ctrl+Z 撤销\nEsc 取消绘制 / 返回选择",TextRole::Caption).Wrap(true).Secondary(true).MinSize({0,60}).Margin(0,12);
+    properties_->Add<ui::TextLabel>(L"拖动移动 · 控制点调整\nDelete 删除 · Ctrl+Z 撤销\nEsc 取消绘制 / 返回选择",TextRole::Caption).Wrap(true).Secondary(true).MinSize({0,60}).Margin(0,12);
 }
 void Application::ShowProperties(const Annotation& a,bool existing){
     const bool text=a.type==Tool::Text,note=a.type==Tool::Note,image=a.type==Tool::Image,stamp=a.type==Tool::Stamp;
@@ -102,11 +101,12 @@ void Application::ShowProperties(const Annotation& a,bool existing){
     if(text)hint=L"单击选中，双击进入文字编辑。\n输入和改字号时，文字框自动排版。\n拖边框移动；拖控制点调整尺寸。";
     if(image)hint=L"保持图片原始比例与透明背景。\n拖动四角等比缩放，可旋转 90°。";
     if(a.type==Tool::Highlight)hint=L"沿文字拖动，逐行贴合文本。\nCtrl 拖动可标记扫描件或图片区域。";
-    if(a.type==Tool::Arrow)hint=L"拖动两个端点精确调整方向。\nShift 约束到水平、垂直或 45°。";
+    if(a.type==Tool::Arrow)hint=L"拖动两个端点精确调整方向。\nShift 约束到 45°；连续绘制，Esc 返回选择。";
+    if(a.type==Tool::Rectangle)hint=L"拖动绘制；Shift 保持正方形。\n线型可选实线、虚线或云线；连续绘制，Esc 返回选择。";
     if(a.type==Tool::Ink)hint=L"圆头、圆角与平滑路径。\n连续绘制，Esc 返回选择。";
     if(a.type==Tool::Underline||a.type==Tool::StrikeOut)hint=L"沿文字拖动，逐行贴合文本。\n颜色与不透明度可随时修改。";
-    if(a.type==Tool::Ellipse)hint=L"拖动绘制；Shift 保持正圆。\n可设置线宽、虚线与填充。";
-    if(a.type==Tool::Line)hint=L"拖动两个端点精确调整。\nShift 约束到水平、垂直或 45°。";
+    if(a.type==Tool::Ellipse)hint=L"拖动绘制；Shift 保持正圆。\n线型可选实线、虚线或云线；连续绘制，Esc 返回选择。";
+    if(a.type==Tool::Line)hint=L"拖动两个端点精确调整。\nShift 约束到 45°；连续绘制，Esc 返回选择。";
     if(stamp)hint=L"点击放置或拖框确定大小。\n双击或“编辑印章”修改文字；支持中文。";
     propHint_->Text(a.readOnly?L"此批注被锁定，不能修改。":hint);
     fontGroup_->Visible(text&&!textEditor_.Active());size_->Enabled(text);
@@ -122,7 +122,7 @@ void Application::ShowProperties(const Annotation& a,bool existing){
     applyProps_->Enabled(!a.readOnly);editText_->Enabled(!a.readOnly);imageRotate_->Enabled(!a.readOnly);
     size_->Text(Number(a.fontSize));opacity_->Text(Number(a.opacity*100));
     color_->Text(Hex(a.style.color));fillColor_->Text(Hex(a.style.fillColor));lineWidth_->Text(Number(a.style.lineWidth));
-    lineStyle_->SelectedIndex(a.style.dashed?1:0);fill_->Checked(a.style.filled);
+    lineStyle_->SelectedIndex(a.style.cloudy&&IsBoxShape(a.type)?2:(a.style.dashed?1:0));fill_->Checked(a.style.filled);
     startEnding_->SelectedIndex(EndingIndex(a.style.startEnding));endEnding_->SelectedIndex(EndingIndex(a.style.endEnding));
     for(auto [button,rgb]:colorButtons_)static_cast<ui::ColorSwatch*>(button)->Active(rgb==a.style.color);
     SyncColorDot();
@@ -184,7 +184,7 @@ void Application::Props(){
         if(a.type==Tool::Text)a.fontSize=Numeric(size_->Text(),6,96);
         if(a.type==Tool::Note&&it!=annotations_.end())a.text=content_->Text();
         if(a.type!=Tool::Text&&a.type!=Tool::Image)a.style.color=ParseColor(color_->Text());
-        if(IsStrokedTool(a.type)){a.style.lineWidth=Numeric(lineWidth_->Text(),.25f,24);a.style.dashed=lineStyle_->SelectedIndex()==1;}
+        if(IsStrokedTool(a.type)){a.style.lineWidth=Numeric(lineWidth_->Text(),.25f,24);a.style.dashed=lineStyle_->SelectedIndex()==1;a.style.cloudy=IsBoxShape(a.type)&&lineStyle_->SelectedIndex()==2;}  // 云线只用于矩形 / 椭圆；其他线条选云线按实线
         if(IsBoxShape(a.type)){a.style.filled=fill_->Checked();a.style.fillColor=ParseColor(fillColor_->Text());}
         if(a.type==Tool::Arrow){
             if(startEnding_->SelectedIndex()>=0)a.style.startEnding=Endings[startEnding_->SelectedIndex()];
@@ -196,7 +196,7 @@ void Application::Props(){
         if(it==annotations_.end()){status_->Text(L"已设置 "+Name(a.type)+L" 的新建属性");return;}
         if(a.style==it->style&&a.opacity==it->opacity&&a.fontSize==it->fontSize&&a.text==it->text){status_->Text(L"属性未变化");return;}
         const int p=page_;Task(L"修改批注属性",[p,a](Engine& e,const Cancel&){e.document.UpdateAnnotation(p,a);});
-    }catch(...){window_.Alert(L"属性格式不正确",L"颜色用六位 HEX；线宽 0.25–24 pt，字号 6–96 pt，不透明度 5–100%。");}
+    }catch(...){Alert(L"属性格式不正确",L"颜色用六位 HEX；线宽 0.25–24 pt，字号 6–96 pt，不透明度 5–100%。");}
 }
 void Application::DeleteAnnotation(int p,int id){
     if(id<0||busy_||textEditor_.Active())return;
@@ -210,16 +210,16 @@ void Application::SelectCreated(int p,bool keepTool){
     Select(p,annotation_);canvas_->Selection(p,annotations_,annotation_);canvas_->Focus();
 }
 void Application::EditNote(int p,Annotation a,bool retry){
-    if(busy_||a.readOnly||window_.DialogActive())return;
+    if(busy_||a.readOnly||DialogActive())return;
     // Read the actual control at commit, not an OnTextChanged mirror: UIA,
     // paste and programmatic updates must be as durable as ordinary typing.
-    auto editor=std::make_shared<TextBox*>(nullptr);
+    auto editor=std::make_shared<lg::TextBox*>(nullptr);
     DialogSpec dialog;dialog.title=a.id<0?L"添加便签":L"编辑便签";
     dialog.message=L"在此输入评论，可换行。保存后可继续移动、改色或撤销。";
     dialog.size=DialogSize::Standard;dialog.default_button=DialogCommand::None;dialog.cancel_button=DialogCommand::Close;
     dialog.content=[editor,text=a.text](Panel& panel){
-        *editor=&panel.Add<TextBox>().Multiline(true).Text(text).Placeholder(L"写下需要确认或修改的内容…")
-            .AccessibleName(L"便签编辑内容").MinSize({0,168});
+        auto& area=panel.Add<lg::Textarea>(L"写下需要确认或修改的内容…",6);area.MaxRows(10);
+        area.Text(text);area.AccessibleName(L"便签编辑内容");*editor=&area;
     };
     dialog.primary={L"保存便签",{}};dialog.close={L"取消",{}};
     dialog.on_result=[this,p,a,editor,retry](DialogResult result)mutable{
@@ -234,11 +234,11 @@ void Application::EditNote(int p,Annotation a,bool retry){
         },[this,p,a]{if(a.id<0)SelectCreated(p,false);else{annotation_=a.id;Select(p,a.id);canvas_->Selection(p,annotations_,a.id);}},
         {},[this,p,a](std::wstring error){EditNote(p,a,true);status_->Text(L"未能保存，便签草稿已保留："+error);});
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 void Application::EditStamp(int p,Annotation a){
-    if(busy_||a.readOnly||window_.DialogActive())return;
-    struct Controls{ComboBox* preset{};TextBox* text{};};
+    if(busy_||a.readOnly||DialogActive())return;
+    struct Controls{ui::Choice* preset{};lg::TextBox* text{};};
     auto c=std::make_shared<Controls>();
     static const wchar_t* presets[]={L"已批准",L"已审核",L"机密",L"草稿",L"作废",L"已完成",L"仅供参考",L"加急"};
     static const uint32_t colors[]={0x2e8b57,0x2864dc,0xd33445,0x6f6f6f,0xd33445,0x2e8b57,0x2864dc,0xe07b00};
@@ -246,13 +246,13 @@ void Application::EditStamp(int p,Annotation a){
     dialog.message=L"选择常用印章或输入自定义文字（最多 40 字）。印章是标准 PDF 批注，可移动、缩放、改色和撤销。";
     dialog.size=DialogSize::Standard;dialog.default_button=DialogCommand::Primary;
     dialog.content=[c,text=a.text](Panel& panel){
-        c->preset=&panel.Add<ComboBox>();c->preset->AccessibleName(L"常用印章");
+        c->preset=&panel.Add<ui::Choice>();c->preset->AccessibleName(L"常用印章");
         for(auto* name:presets)c->preset->AddItem(name);
         c->preset->AddItem(L"自定义…");
         ptrdiff_t index=text.empty()?0:static_cast<ptrdiff_t>(std::size(presets));
         for(size_t i=0;i<std::size(presets);++i)if(text==presets[i])index=static_cast<ptrdiff_t>(i);
         c->preset->SelectedIndex(index);
-        c->text=&panel.Add<TextBox>().Text(text.empty()?presets[0]:text).Placeholder(L"印章文字").AccessibleName(L"印章文字");
+        c->text=&panel.Add<lg::Input>(L"",lg::InputSize::Small).Text(text.empty()?presets[0]:text).Placeholder(L"印章文字").AccessibleName(L"印章文字");
         c->preset->OnSelectionChanged([c](ptrdiff_t,ptrdiff_t now){
             if(now>=0&&now<static_cast<ptrdiff_t>(std::size(presets)))c->text->Text(presets[now]);else c->text->Focus();
         });
@@ -263,7 +263,7 @@ void Application::EditStamp(int p,Annotation a){
         auto text=c->text->Text();
         while(!text.empty()&&iswspace(text.back()))text.pop_back();
         while(!text.empty()&&iswspace(text.front()))text.erase(text.begin());
-        if(text.empty()||text.size()>40){window_.Alert(L"印章文字无效",L"请输入 1–40 个字符。");return;}
+        if(text.empty()||text.size()>40){Alert(L"印章文字无效",L"请输入 1–40 个字符。");return;}
         const auto preset=c->preset->SelectedIndex();
         // 新建时，常用印章自带配色（例如“机密”为红色）；编辑时保留现有颜色。
         if(a.id<0&&preset>=0&&preset<static_cast<ptrdiff_t>(std::size(presets))&&text==presets[preset])a.style.color=colors[preset];
@@ -274,7 +274,7 @@ void Application::EditStamp(int p,Annotation a){
             else e.document.UpdateAnnotation(p,a);
         },[this,p,a]{if(a.id<0)SelectCreated(p,false);else{annotation_=a.id;Select(p,a.id);canvas_->Selection(p,annotations_,a.id);}});
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 void Application::Annotate(int p,Tool tool,Rect r,std::vector<Point> points){
     if(!loaded_||busy_||tool==Tool::Select)return;
@@ -293,6 +293,6 @@ void Application::Annotate(int p,Tool tool,Rect r,std::vector<Point> points){
     }
     Task(L"添加"+Name(tool),[p,tool,r,a,image,points=std::move(points)](Engine& e,const Cancel&){
         e.document.AddAnnotation(p,tool,r,{},image,points,12,a.opacity,a.style,IsMarkupTool(tool)&&!points.empty());
-    },[this,p,tool]{SelectCreated(p,tool==Tool::Ink||IsMarkupTool(tool));});
+    },[this,p,tool]{SelectCreated(p,IsStrokedTool(tool)||IsMarkupTool(tool));});  // #9：矩形 / 椭圆 / 直线 / 箭头和画笔一样连续绘制，Esc 或 V 回到选择
 }
 }

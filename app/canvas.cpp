@@ -2,22 +2,26 @@
 #include "annotation_painter.h"
 #include "text_layout.h"
 #include "core/annotation_geometry.h"
-#include <lumen/Window.h>
+#include <lg/Window.h>
+#include <lg/Draw.h>
+#include <lg/GlassPaint.h>
+#include <lg/Kit.h>
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <climits>
 #include <cmath>
 #include <numeric>
 namespace lpdf {
 namespace {
-lumen::Color C(unsigned rgb,float alpha=1){return lumen::Color::Hex(rgb,alpha);}
+lg::Color C(unsigned rgb,float alpha=1){return lg::Color::Hex(rgb,alpha);}
 // 画布内所有过渡（滚动、网格让位、浮起、落位、悬停）共用同一条指数缓动，保证动效一致。
 constexpr float kMotion=18.0f;
 Rect Between(Point a,Point b){return {std::min(a.x,b.x),std::min(a.y,b.y),std::abs(b.x-a.x),std::abs(b.y-a.y)};}
 }
 PdfCanvas::PdfCanvas(View view):view_(view){Clip(true);AccessibleName(view==View::Thumbnails?L"页面缩略图":L"PDF 文档");}
-lumen::Size PdfCanvas::Measure(lumen::Size a,const lumen::Theme&){return {std::max(80.0f,a.w),std::max(120.0f,a.h)};}
-void PdfCanvas::Arrange(const lumen::Rect& r){
+lg::Size PdfCanvas::Measure(lg::Size a,const lg::Theme&){return {std::max(80.0f,a.w),std::max(120.0f,a.h)};}
+void PdfCanvas::Arrange(const lg::Rect& r){
     const bool resized=std::abs(r.w-absolute_.w)>.5f||std::abs(r.h-absolute_.h)>.5f;
     // 即将应用挂起的视图（打开时恢复阅读位置）：这一次按旧缩放的布局不发图块请求——任务一旦开始就无法撤回，
     // 大图纸上会先白画一整页（1–2 s）才轮到真正要显示的图块。
@@ -80,8 +84,8 @@ void PdfCanvas::AcceptHighlight(HighlightRequest request,std::vector<Quad> quads
     if(!dragging_||!IsMarkupTool(tool_))return;
     highlight_preview_=std::move(quads);Invalidate();
 }
-void PdfCanvas::DrawVector(lumen::Painter& painter,int page,const Annotation& value)const{
-    DrawAnnotationPreview(painter,value,layout_[page].scale,[&](Point p){auto r=ScreenRect(page,{p.x,p.y,0,0});return lumen::Point{r.x,r.y};});
+void PdfCanvas::DrawVector(lg::Painter& painter,int page,const Annotation& value)const{
+    DrawAnnotationPreview(painter,value,layout_[page].scale,[&](Point p){auto r=ScreenRect(page,{p.x,p.y,0,0});return lg::Point{r.x,r.y};});
 }
 int PdfCanvas::Hidden(int page)const{
     if(hide_annotations_)return -2;
@@ -179,7 +183,7 @@ void PdfCanvas::RequestVisible(){
     for(size_t i=0;i<layout_.size();++i){
         const auto& l=layout_[i];
         if(pagedRow>=0&&l.row!=pagedRow)continue;
-        auto inView=[&](const lumen::Rect& r){return r.Bottom()>=scroll_-180&&r.y<=scroll_+absolute_.h+180;};
+        auto inView=[&](const lg::Rect& r){return r.Bottom()>=scroll_-180&&r.y<=scroll_+absolute_.h+180;};
         // 网格中页面可能正在移动：目标位置或当前显示位置任一在屏即需要；浮起的页面始终需要。
         if(Grid()?!(inView(l.rect)||inView(PageRect(static_cast<int>(i)))||Lifted(static_cast<int>(i))):!inView(l.rect))continue;
         visible_.push_back(static_cast<int>(i));
@@ -251,7 +255,7 @@ void PdfCanvas::AcceptTile(TileRequest request,Bitmap bitmap,bool provisional){
 void PdfCanvas::AcceptTextLayer(int page,uint64_t generation,const std::vector<Annotation>& values){
     if(generation!=generation_||page<0||page>=static_cast<int>(pages_.size()))return;
     auto found=text_pages_.find(page);if(found!=text_pages_.end()&&found->second.generation==generation)return;
-    TextPage layer;layer.generation=generation;lumen::TextLayout measure;
+    TextPage layer;layer.generation=generation;lg::TextLayout measure;
     for(const auto& a:values){
         if(a.type!=Tool::Text||!a.lumenText||a.rotation!=0)continue;
         TextVisual item;item.annotation=a;item.annotation.bounds=FitTextBounds(a,pages_[page],measure);
@@ -260,7 +264,7 @@ void PdfCanvas::AcceptTextLayer(int page,uint64_t generation,const std::vector<A
     text_pages_.insert_or_assign(page,std::move(layer));
     Invalidate();
 }
-void PdfCanvas::PrepareTextLayers(lumen::Painter& painter){
+void PdfCanvas::PrepareTextLayers(lg::Painter& painter){
     if(view_!=View::Reading)return;
     // 与 DrawTextLayer 相同：在未旋转的页面几何中排版（绘制时整体旋转）。
     struct Unrotated{bool& flag;explicit Unrotated(bool& f):flag(f){flag=true;}~Unrotated(){flag=false;}} unrotated(unrotated_);
@@ -282,7 +286,7 @@ void PdfCanvas::PrepareTextLayers(lumen::Painter& painter){
         }
     }
 }
-void PdfCanvas::DrawTextLayer(lumen::Painter& painter,int page){
+void PdfCanvas::DrawTextLayer(lg::Painter& painter,int page){
     if(hide_annotations_)return;
     auto found=text_pages_.find(page);if(found==text_pages_.end())return;
     const auto& info=pages_[page];const float scale=layout_[page].scale;
@@ -333,7 +337,7 @@ void PdfCanvas::BeginGhost(int page,const Annotation& a){
     if(ghost_pending_&&ghost_pending_->id==a.id&&ghost_pending_->page==page&&ghost_pending_->generation==generation_&&std::abs(ghost_pending_->scale-scale)<.001f)return;
     ghost_.reset();ghost_pending_=SpriteRequest{page,a.id,scale,generation_,a.bounds,a.type};request_sprite(*ghost_pending_);
 }
-void PdfCanvas::Prepare(lumen::Painter& p){
+void PdfCanvas::Prepare(lg::Painter& p){
     if(device_!=p.DeviceIdentity()){if(device_){tiles_.clear();placeholders_.clear();DropLens();RequestVisible();}device_=p.DeviceIdentity();}
     if(std::abs(dpi_-p.Scale())>.01f){dpi_=p.Scale();RequestVisible();PlaceEditor();}
     for(auto& [key,t]:tiles_){
@@ -355,12 +359,12 @@ void PdfCanvas::Prepare(lumen::Painter& p){
     if(device_!=p.DeviceIdentity()&&ghost_)ghost_->bitmap.Reset();
     PrepareTextLayers(p);
 }
-lumen::Point PdfCanvas::Local(int page,Point p)const{
+lg::Point PdfCanvas::Local(int page,Point p)const{
     const auto& l=layout_[page];const auto& info=pages_[page];
     const float u=(p.x-info.originX)*l.scale,v=(p.y-info.originY)*l.scale,w=info.width*l.scale,h=info.height*l.scale;
     switch(Rot()){case 90:return {h-v,u};case 180:return {w-u,h-v};case 270:return {v,w-u};default:return {u,v};}
 }
-lumen::Rect PdfCanvas::ScreenRect(int page,Rect r)const{
+lg::Rect PdfCanvas::ScreenRect(int page,Rect r)const{
     const auto& l=layout_[page];const auto& info=pages_[page];auto box=PageRect(page);
     const int rot=Rot();
     if(rot&&unrotated_){   // 已压入绕页面中心的旋转：按未旋转的页面框（同一中心）映射
@@ -370,9 +374,16 @@ lumen::Rect PdfCanvas::ScreenRect(int page,Rect r)const{
     const auto a=Local(page,{r.x,r.y}),b=Local(page,{r.x+r.w,r.y+r.h});
     return {absolute_.x+box.x+std::min(a.x,b.x),absolute_.y+box.y-scroll_+std::min(a.y,b.y),std::abs(b.x-a.x),std::abs(b.y-a.y)};
 }
-void PdfCanvas::Draw(lumen::Painter& p,const lumen::Theme&){
+void PdfCanvas::Draw(lg::Painter& p,const lg::Theme&){
     if(settling_&&GetTickCount64()>settling_->deadline){settling_.reset();const_cast<PdfCanvas*>(this)->RequestVisible();}
-    p.FillRect(absolute_,C(presenting_&&view_==View::Reading?0x000000:view_==View::Thumbnails?0x101010:0x191919));p.PushClip(absolute_);
+    // 玻璃外壳：缩略图透出侧栏玻璃；阅读区只压一层薄暗，让网格渐变透出；演示保持纯黑。
+    if(presenting_&&view_==View::Reading)p.FillRect(absolute_,C(0x000000));
+    else if(view_!=View::Thumbnails){
+        // 阅读井：浅色是一层磨砂白玻璃，深色是一层薄暗；圆角 + 发丝高光边，和外壳的玻璃面板同一语言。
+        p.FillRoundedRect(absolute_,22,dark_?C(0x05070f,.36f):C(0xffffff,.26f));
+        p.StrokeRoundedRect(absolute_.Inset(.5f,.5f),22,dark_?C(0xffffff,.08f):C(0xffffff,.62f),1.0f);
+    }
+    p.PushClip(absolute_);
     bool loading=false;
     for(int page:visible_){
         if(Grid()&&Lifted(page))continue;
@@ -415,9 +426,9 @@ void PdfCanvas::Draw(lumen::Painter& p,const lumen::Theme&){
             const auto r=PageRect(page_drag_.grabbed).Offset(absolute_.x,absolute_.y-scroll_);
             const std::wstring count=std::to_wstring(page_drag_.group.size());
             const float w=std::max(24.0f,10.0f+8.0f*static_cast<float>(count.size()));
-            const lumen::Rect badge{r.Right()-w*.5f,r.y-11,w,22};
+            const lg::Rect badge{r.Right()-w*.5f,r.y-11,w,22};
             p.FillRoundedRect(badge,11,C(0xf2f2f2));
-            p.DrawText(count,badge,lumen::TextRole::CaptionStrong,C(0x111111),lumen::Align::Center);
+            p.DrawText(count,badge,lg::TextRole::CaptionStrong,C(0x111111),lg::Align::Center);
         }
     }
     if(loading!=loading_){loading_=loading;if(loading_)Animate();}
@@ -518,20 +529,24 @@ void PdfCanvas::Draw(lumen::Painter& p,const lumen::Theme&){
         if(r.w>=8&&r.h>=8&&!layout_.empty()){
             const float target=std::clamp(ActualZoom()*std::min((absolute_.w-40)/r.w,(absolute_.h-40)/r.h),.1f,8.0f);
             const auto label=std::to_wstring(static_cast<int>(std::lround(target*100)))+L"%";
-            const lumen::Rect tag{r.x,r.y-24>absolute_.y?r.y-24:r.Bottom()+4,64,20};
-            p.FillRoundedRect(tag,4,C(0x3676dd,.92f));p.DrawText(label,tag,lumen::TextRole::CaptionStrong,C(0xffffff),lumen::Align::Center);
+            const lg::Rect tag{r.x,r.y-24>absolute_.y?r.y-24:r.Bottom()+4,64,20};
+            p.FillRoundedRect(tag,4,C(0x3676dd,.92f));p.DrawText(label,tag,lg::TextRole::CaptionStrong,C(0xffffff),lg::Align::Center);
         }
     }
     DrawFileInsert(p);
     DrawLens(p);
     if(content_height_>absolute_.h&&!presenting_){
         const auto thumb=ScrollThumb();
-        if(scrollbar_hover_||scrollbar_drag_)p.FillRoundedRect({absolute_.Right()-16,absolute_.y+3,13,absolute_.h-6},6,C(0x292929,.95f));
-        p.FillRoundedRect(thumb,thumb.w/2,C(scrollbar_drag_?0xe5e5e5:scrollbar_hover_?0xb5b5b5:0x777777));
+        // 玻璃滑珠：悬停时出现一条浅槽，滑块是一粒带高光边的玻璃胶囊。
+        const unsigned ink=dark_?0xffffff:0x1b2140;
+        if(scrollbar_hover_||scrollbar_drag_)p.FillRoundedRect({absolute_.Right()-16,absolute_.y+6,13,absolute_.h-12},6.5f,C(ink,dark_?.07f:.06f));
+        const float a=scrollbar_drag_?1.0f:scrollbar_hover_?.85f:.6f;
+        p.FillRoundedRect(thumb,thumb.w/2,dark_?C(0xffffff,.30f*a):C(0xffffff,.78f*a));
+        p.StrokeRoundedRect(thumb.Inset(.5f,.5f),thumb.w/2,dark_?C(0xffffff,.45f*a):C(0x1b2140,.16f*a),1.0f);
     }
     p.PopClip();
 }
-void PdfCanvas::DrawPageTiles(lumen::Painter& p,int page,bool& loading){
+void PdfCanvas::DrawPageTiles(lg::Painter& p,int page,bool& loading){
     const int scaleKey=static_cast<int>(std::lround(TileScale(page)*100));int shown=Hidden(page);
     // 拖动预览要等“预览位图 + 隐藏原位内容的整套瓦片”都到齐才切换，之前继续显示原图，避免文字消失或重影。
     bool ready=false;
@@ -574,27 +589,29 @@ void PdfCanvas::DrawPageTiles(lumen::Painter& p,int page,bool& loading){
     if(ready||hiddenEverywhere)DrawGhost(p,page);
     if(view_==View::Reading)DrawTextLayer(p,page);
 }
-void PdfCanvas::DrawGridChrome(lumen::Painter& p,int page,const lumen::Rect& r,bool lifted)const{
+void PdfCanvas::DrawGridChrome(lg::Painter& p,int page,const lg::Rect& r,bool lifted)const{
     const bool selected=page==current_page_||std::find(selected_pages_.begin(),selected_pages_.end(),page)!=selected_pages_.end();
     const float hover=page<static_cast<int>(hover_mix_.size())?hover_mix_[page]:0.0f;
     if(selected||lifted)p.StrokeRoundedRect(r.Inset(-5,-5),4,C(0xf2f2f2),2.0f);
     else if(hover>.01f)p.StrokeRoundedRect(r.Inset(-5,-5),4,C(0xffffff,.35f*hover),1.0f);
     if(lifted)return;
-    const lumen::Rect badge{r.x+r.w*.5f-18,r.Bottom()+7,36,20};
-    if(selected)p.FillRoundedRect(badge,10,C(0xf2f2f2));
-    p.DrawText(layout_[page].label,{r.x,r.Bottom()+7,r.w,20},lumen::TextRole::Caption,selected?C(0x111111):hover>.5f?C(0xeeeeee):C(0x9a9a9a),lumen::Align::Center);
+    const lg::Rect badge{r.x+r.w*.5f-18,r.Bottom()+7,36,20};
+    if(selected)p.FillRoundedRect(badge,10,dark_?C(0xf2f2f2):C(0xffffff,.92f));
+    p.DrawText(layout_[page].label,{r.x,r.Bottom()+7,r.w,20},lg::TextRole::Caption,selected?C(0x111111):dark_?(hover>.5f?C(0xeeeeee):C(0x9aa3bd)):(hover>.5f?C(0x1b2140):C(0x5a6380)),lg::Align::Center);
 }
-void PdfCanvas::DrawPageFrame(lumen::Painter& p,const lumen::Rect& r,int page)const{
-    // 纸张落在深色底上：柔和外晕 + 一圈细边，阅读页更醒目，当前页（阅读视图）略亮。
-    const bool reading=view_==View::Reading;
-    const float spread=reading?.55f:.3f;
-    p.DrawGlow(r,1.5f,C(0xffffff,reading&&page==current_page_&&visible_.size()>1?.07f:.045f),spread);
-    p.FillRect(r.Inset(-1,-1),C(0x000000,.55f));
+void PdfCanvas::DrawPageFrame(lg::Painter& p,const lg::Rect& r,int page)const{
+    // 纸张浮在玻璃上：不描边，只用两层柔和投影托起——一层贴身的接触影给出纸边，一层大而淡的环境影给出高度。
+    // 阅读视图里的当前页（多页可见时）投影略深，像被轻轻提起。
+    const bool lifted=view_==View::Reading&&page==current_page_&&visible_.size()>1;
+    const lg::Color ink=dark_?C(0x000000):C(0x1d2b22);
+    lg::DrawBoxShadow(p,r,1.0f,1.0f,3.0f,lg::Color{ink.r,ink.g,ink.b,dark_?.30f:.10f});
+    const float k=view_==View::Reading?1.0f:.5f;   // 缩略图 / 网格：影子按比例收小
+    lg::DrawBoxShadow(p,r,2.0f,(lifted?10.0f:7.0f)*k,(lifted?30.0f:24.0f)*k,lg::Color{ink.r,ink.g,ink.b,dark_?(lifted?.42f:.34f):(lifted?.16f:.12f)});
 }
-void PdfCanvas::DrawLoading(lumen::Painter& p,const lumen::Rect& r)const{
+void PdfCanvas::DrawLoading(lg::Painter& p,const lg::Rect& r)const{
     const float radius=std::clamp(std::min(r.w,r.h)*.06f,7.0f,18.0f);
     const float cy=std::clamp(absolute_.y+absolute_.h*.5f,r.y+radius*2,std::max(r.y+radius*2,r.Bottom()-radius*2));
-    const lumen::Point center{r.x+r.w*.5f,std::min(cy,r.y+r.h*.5f)};
+    const lg::Point center{r.x+r.w*.5f,std::min(cy,r.y+r.h*.5f)};
     const float width=std::max(2.0f,radius*.22f);
     const unsigned ink=tone_==PageTone::Night?0xffffff:0x000000;
     p.DrawArc(center,radius,0,360,C(ink,.08f),width);
@@ -663,9 +680,9 @@ void PdfCanvas::ZoomBox(bool on){
     if(zoom_box_==on)return;
     zoom_box_=on;Invalidate();if(zoom_box_changed)zoom_box_changed(on);
 }
-void PdfCanvas::ZoomToRect(lumen::Rect r){
+void PdfCanvas::ZoomToRect(lg::Rect r){
     if(view_!=View::Reading||pages_.empty()||layout_.empty()||absolute_.w<=40||absolute_.h<=40)return;
-    const lumen::Point center{r.x+r.w*.5f,r.y+r.h*.5f};
+    const lg::Point center{r.x+r.w*.5f,r.y+r.h*.5f};
     int page=Hit(center);if(page<0)page=std::clamp(current_page_,0,static_cast<int>(layout_.size())-1);
     const Point anchor=PagePoint(page,center);
     zoom_back_.push_back({CurrentView(),horizontal_});if(zoom_back_.size()>20)zoom_back_.erase(zoom_back_.begin());
@@ -690,13 +707,13 @@ bool PdfCanvas::ZoomBack(){
 }
 void PdfCanvas::Magnifier(bool on){
     if(lens_on_==on)return;
-    lens_on_=on;if(!on){lens_inside_=false;DropLens();}else RequestLens();
+    lens_on_=on;if(!on){lens_inside_=false;lens_pop_=lens_pop_v_=0;DropLens();}else{RequestLens();Animate();}
     Invalidate();if(magnifier_changed)magnifier_changed(on);
 }
 void PdfCanvas::MagnifierFactor(float factor){
     factor=std::clamp(std::round(factor*2)/2,1.5f,6.0f);
     if(std::abs(factor-lens_factor_)<.01f)return;
-    lens_factor_=factor;RequestLens();Invalidate();if(lens_on_&&magnifier_changed)magnifier_changed(true);
+    lens_factor_=factor;chip_pulse_v_+=9.0f;RequestLens();Animate();Invalidate();if(lens_on_&&magnifier_changed)magnifier_changed(true);
 }
 void PdfCanvas::DropLens(){
     if(lens_pending_){if(lens_pending_->cancelled)lens_pending_->cancelled->store(true);lens_pending_.reset();}
@@ -713,7 +730,10 @@ void PdfCanvas::RequestLens(){
     const float y0=std::max(info.originY,std::min(a.y,b.y)),y1=std::min(info.originY+info.height,std::max(a.y,b.y));
     if(x1<=x0||y1<=y0)return;
     const float scale=std::min(24.0f,TileScale(page)*lens_factor_);
-    const TileKey key{page,static_cast<int>(std::lround(scale*100)),-1,-1,Hidden(page),generation_,!hide_annotations_};
+    // 玻璃透镜只能弯折位图：文字批注直接画进这张高清图（textLayer = false）；旋转页走兜底绘制，
+    // 兜底会自己叠文字层，仍按主画面的方式（textLayer = true）以免文字重影。
+    const bool textLayer=!hide_annotations_&&Rot()!=0;
+    const TileKey key{page,static_cast<int>(std::lround(scale*100)),-1,-1,Hidden(page),generation_,textLayer};
     auto covers=[&](const TileRequest& r){return r.key==key&&r.tone==tone_&&r.clip.x<=x0+.01f&&r.clip.y<=y0+.01f&&r.clip.x+r.clip.w>=x1-.01f&&r.clip.y+r.clip.h>=y1-.01f;};
     if((lens_tile_&&covers(lens_tile_->request))||(lens_pending_&&covers(*lens_pending_)))return;
     // 多渲染半个镜框的余量，小幅移动不必重新请求。
@@ -724,22 +744,193 @@ void PdfCanvas::RequestLens(){
     lens_pending_=TileRequest{key,scale,clip,generation_,std::make_shared<std::atomic_bool>(false),Hidden(page),tone_};
     request_tile(*lens_pending_);
 }
-void PdfCanvas::DrawLens(lumen::Painter& p){
-    if(!lens_on_||!lens_inside_||view_!=View::Reading||presenting_||layout_.empty())return;
-    const auto frame=LensRect().Offset(absolute_.x,absolute_.y);
-    const lumen::Point origin{absolute_.x+lens_point_.x,absolute_.y+lens_point_.y};
-    const auto lensArea=LensRect();
-    p.DrawGlow(frame,4,C(0x000000,.7f),1.0f);
-    p.PushClip(frame);
-    p.FillRect(frame,C(0x191919));
-    // 以指针为中心整体放大：先画普通瓦片（立即可见，略糊），高分辨率局部图到达后叠在上面。
+// 透镜尺寸（DIP，鼓满时）：胶囊形，宽于高——一眼看两三行字。
+static constexpr float kLensW=316.0f,kLensH=188.0f;
+bool PdfCanvas::AnimateLens(float dt){
+    const bool show=lens_on_&&lens_inside_&&view_==View::Reading&&!presenting_;
+    const float ms=MotionScale();
+    if(ms<=.001f){   // 关闭动效：直接到位
+        lens_pop_=show?1.0f:0.0f;lens_pop_v_=0;lens_pos_=lens_point_;lens_vel_={};chip_pulse_=chip_pulse_v_=0;return false;
+    }
+    const float h=std::min(dt,1.0f/30.0f);
+    // 刚出现：透镜直接落在指针处，从小水滴鼓起（欠阻尼，轻轻过冲）。
+    if(lens_pop_<.02f&&show){lens_pos_=lens_point_;lens_vel_={};}
+    lens_pop_v_+=(((show?1.0f:0.0f)-lens_pop_)*260.0f-lens_pop_v_*(show?19.0f:26.0f))*h;
+    lens_pop_+=lens_pop_v_*h;if(!show&&lens_pop_<0)lens_pop_=lens_pop_v_=0;
+    // 位置：快而稍软的弹簧（液体跟手，不是硬贴指针）。
+    constexpr float kStiff=560.0f,kDamp=34.0f;
+    lens_vel_.x+=((lens_point_.x-lens_pos_.x)*kStiff-lens_vel_.x*kDamp)*h;
+    lens_vel_.y+=((lens_point_.y-lens_pos_.y)*kStiff-lens_vel_.y*kDamp)*h;
+    lens_pos_.x+=lens_vel_.x*h;lens_pos_.y+=lens_vel_.y*h;
+    chip_pulse_v_+=(-chip_pulse_*320.0f-chip_pulse_v_*16.0f)*h;chip_pulse_+=chip_pulse_v_*h;
+    const bool settled=std::abs((show?1.0f:0.0f)-lens_pop_)<.002f&&std::abs(lens_pop_v_)<.01f&&
+        std::abs(lens_point_.x-lens_pos_.x)<.15f&&std::abs(lens_point_.y-lens_pos_.y)<.15f&&
+        std::abs(lens_vel_.x)+std::abs(lens_vel_.y)<2.0f&&std::abs(chip_pulse_)<.002f&&std::abs(chip_pulse_v_)<.01f;
+    if(settled){lens_pop_=show?1.0f:0.0f;lens_pop_v_=0;lens_pos_=lens_point_;lens_vel_={};chip_pulse_=chip_pulse_v_=0;return false;}
+    Invalidate();
+    return true;
+}
+void PdfCanvas::DrawLens(lg::Painter& p){
+    if(!lens_on_||view_!=View::Reading||presenting_||layout_.empty()||lens_pop_<.01f)return;
+    const float pop=lens_pop_;
+    const lg::Point c{absolute_.x+lens_pos_.x,absolute_.y+lens_pos_.y};
+    // 形状：鼓起比例 × 速度拉伸（顺运动方向拉长、横向收窄，面积大致不变）。
+    const float sx0=1.0f+std::min(.16f,std::abs(lens_vel_.x)/7000.0f),sy0=1.0f+std::min(.16f,std::abs(lens_vel_.y)/7000.0f);
+    const float keep=1.0f/std::sqrt(sx0*sy0),grow=.42f+.58f*pop;
+    const float W=kLensW*sx0*keep*grow,H=kLensH*sy0*keep*grow;
+    const lg::Rect glass{c.x-W*.5f,c.y-H*.5f,W,H};
+    const float f=lens_factor_;
+    auto M=[&](const lg::Rect& r){return lg::Rect{c.x+(r.x-c.x)*f,c.y+(r.y-c.y)*f,r.w*f,r.h*f};};
+    // 折射会从透镜外缘往里借像素：放大内容多铺一圈。S = 这圈在原页面上的范围。
+    const lg::Rect wide=glass.Inset(-56,-56);
+    const lg::Rect S{c.x+(wide.x-c.x)/f,c.y+(wide.y-c.y)/f,wide.w/f,wide.h/f};
+    auto meets=[](const lg::Rect& a,const lg::Rect& b){return a.x<b.Right()&&b.x<a.Right()&&a.y<b.Bottom()&&b.y<a.Bottom();};
+    auto inside=[](const lg::Rect& outer,const lg::Rect& r){return r.x>=outer.x-.5f&&r.y>=outer.y-.5f&&r.Right()<=outer.Right()+.5f&&r.Bottom()<=outer.Bottom()+.5f;};
+
+    std::array<lg::GlassOverlay,lg::kMaxGlassOverlays> ov{};int n=0;
+    bool rotated=Rot()!=0;
+    const lg::Color paper=C(ToneColor(tone_,0xffffff));
+    auto addBitmap=[&](ID2D1Bitmap* b,const lg::Rect& screen){
+        if(!b||n>=lg::kMaxGlassOverlays-2)return;
+        lg::GlassOverlay& o=ov[n++];o.kind=lg::OverlayKind::Bitmap;o.bitmap=b;o.rect=M(screen);o.clip=wide;o.progress=1.0f;
+    };
+    for(int page:visible_){
+        if(rotated)break;
+        const auto r=PageRect(page).Offset(absolute_.x,absolute_.y-scroll_);
+        if(!meets(r,S))continue;
+        if(n>=lg::kMaxGlassOverlays-3)break;
+        {lg::GlassOverlay& o=ov[n++];o.kind=lg::OverlayKind::Rect;o.rect=M(r);o.color=paper;o.clip=wide;}
+        const bool sharp=lens_tile_&&lens_tile_->bitmap&&lens_tile_->request.key.page==page;
+        const lg::Rect lensScreen=sharp?ScreenRect(page,lens_tile_->request.clip):lg::Rect{};
+        lg::Rect need{std::max(r.x,S.x),std::max(r.y,S.y),0,0};
+        need.w=std::min(r.Right(),S.Right())-need.x;need.h=std::min(r.Bottom(),S.Bottom())-need.y;
+        if(!sharp||!inside(lensScreen,need)){
+            // 高清局部图还没到（或没盖全）：先用普通瓦片放大垫底（略糊，立即可见）。
+            const int scaleKey=static_cast<int>(std::lround(TileScale(page)*100));
+            const bool textLayer=view_==View::Reading&&!hide_annotations_;
+            int useScale=scaleKey,nearest=INT_MAX;
+            for(const auto& [key,t]:tiles_){
+                if(key.page!=page||key.textLayer!=textLayer||!t.bitmap)continue;
+                if(key.scale==scaleKey){useScale=scaleKey;break;}
+                if(std::abs(key.scale-scaleKey)<nearest){nearest=std::abs(key.scale-scaleKey);useScale=key.scale;}
+            }
+            std::map<std::pair<int,int>,const Tile*> chosen;
+            for(const auto& [key,t]:tiles_){
+                if(key.page!=page||key.textLayer!=textLayer||!t.bitmap||key.scale!=useScale)continue;
+                if(!meets(ScreenRect(page,t.request.clip),S))continue;
+                auto [it,added]=chosen.try_emplace({key.x,key.y},&t);
+                if(!added&&key.generation==generation_)it->second=&t;
+            }
+            if(chosen.empty()){
+                const auto cover=placeholders_.find(page);
+                if(cover!=placeholders_.end()&&cover->second.bitmap){const auto& g=pages_[page];addBitmap(cover->second.bitmap.Get(),ScreenRect(page,Rect{g.originX,g.originY,g.width,g.height}));}
+            }
+            for(const auto& [cell,t]:chosen){(void)cell;addBitmap(t->bitmap.Get(),ScreenRect(page,t->request.clip));}
+        }
+        if(sharp)addBitmap(lens_tile_->bitmap.Get(),lensScreen);
+    }
+    // 页面上的标注层（与主画面同色同序）：搜索命中、朗读当前句、选中文字、可填字段、涂黑标记——
+    // 放大镜里同样看得见，跟着放大、被透镜边缘一起弯折。只取透镜范围内的，名额不够时按此顺序优先。
+    auto addRect=[&](const lg::Rect& screen,float radius,const lg::Color& color){
+        if(n>=lg::kMaxGlassOverlays-2||!meets(screen,S))return;
+        lg::GlassOverlay& o=ov[n++];o.kind=lg::OverlayKind::Rect;o.rect=M(screen);o.radius=radius*f;o.color=color;o.clip=wide;
+    };
+    // 描边：四条细带（覆盖层只能填色；空心的边不能盖住里面的字）。w = 屏幕 DIP 线宽。
+    auto addFrame=[&](const lg::Rect& b,float w,const lg::Color& color){
+        if(n>lg::kMaxGlassOverlays-6||!meets(b,S))return;
+        addRect({b.x,b.y,b.w,w},0,color);addRect({b.x,b.Bottom()-w,b.w,w},0,color);
+        addRect({b.x,b.y+w,w,b.h-2*w},0,color);addRect({b.Right()-w,b.y+w,w,b.h-2*w},0,color);
+    };
+    auto shown=[&](int page){return page>=0&&page<static_cast<int>(layout_.size())&&std::find(visible_.begin(),visible_.end(),page)!=visible_.end();};
+    if(!rotated){
+        for(size_t i=0;i<search_hits_.size();++i){
+            const auto& hit=search_hits_[i];if(!shown(hit.page))continue;
+            const auto box=ScreenRect(hit.page,hit.bounds).Inset(-1.5f,-1);
+            if(static_cast<int>(i)==search_current_){addRect(box,2,C(0xffb020,.45f));addFrame(box,1.5f,C(0xe08a00));}
+            else addRect(box,2,C(0xf5d443,.30f));
+        }
+        if(search_hits_.empty()&&search_&&shown(search_->page))addRect(ScreenRect(search_->page,search_->bounds),0,C(0xe5cb60,.35f));
+        if(shown(speech_page_)){
+            for(const auto& b:speech_boxes_){
+                const auto box=ScreenRect(speech_page_,b).Inset(-2,-1.5f);
+                addRect(box,3,C(0x2fbf71,.22f));
+                addRect({box.x+1,box.Bottom()-1,box.w-2,2},1,C(0x1f9d57,.9f));
+            }
+        }
+        for(const auto& span:text_selection_.spans){
+            if(!shown(span.page))continue;
+            for(const auto& q:span.quads)addRect(ScreenRect(span.page,PointsRect(q.ul,q.lr)),0,C(0x3a86ff,.30f));
+        }
+        if(highlight_fields_&&tool_==Tool::Select){
+            for(int page:visible_){
+                auto found=links_.find(page);if(found==links_.end()||found->second.generation!=generation_)continue;
+                for(const auto& fd:found->second.fields){
+                    const bool clickable=fd.Fillable()||(fd.type==FieldType::Signature&&!fd.signedField&&!fd.readOnly);
+                    if(clickable)addRect(ScreenRect(page,fd.bounds),0,C(0x4f8ff7,.12f));
+                }
+            }
+        }
+        for(const auto& m:redact_marks_){
+            if(!shown(m.page))continue;
+            const auto box=ScreenRect(m.page,m.bounds);
+            addRect(box,0,C(0x000000,.58f));addFrame(box,1.25f,C(0xe0243a,.85f));
+        }
+    }
+
+    // 透镜：清透玻璃（几乎不加白），边缘一圈弯折带把页面压弯、带一点色散；中部不糊、不再放大（内容已放大）。
+    lg::kit::Optics o=lg::kit::SliderOptics();
+    lg::kit::Lens lens=lg::kit::PressedLens(1.0f,W,H,W,H,0.0f,o);
+    lens.unit=1.0f;lens.hx=W*.5f;lens.hy=H*.5f;lens.radius=H*.5f-1.0f;
+    lens.bevel=std::min(30.0f,H*.18f);lens.refract=34.0f;lens.mag=0.0f;lens.disp=.16f;
+    lens.blur_center=0.0f;lens.blur_edge=.8f;lens.frost=0.0f;
+    lens.rim=.75f;lens.top_refl=.34f;lens.inner=.12f;lens.caustic=.10f;
+    lens.shadow_opacity=dark_?.42f:.20f;lens.shadow_softness=30.0f;lens.shadow_offset=14.0f;
+    lg::Material mat=lg::Material::Clear();mat.optics=lg::GlassOptics::Kit;mat.tinted=false;mat.tint=.04f;mat.cursor_light=false;
+
+    // 倍率小珠：挂在透镜下沿，融合颈连着（液态）；改倍率时鼓一下。
+    const std::wstring label=std::to_wstring(static_cast<int>(lens_factor_))+(lens_factor_-std::floor(lens_factor_)>.01f?L".5":L"")+L"×";
+    const float bump=1.0f+.22f*chip_pulse_;
+    const float cw=66.0f*bump*grow,ch=28.0f*bump*grow;
+    // 骑在透镜下沿（一半在里）：两块玻璃融成一颗带小坠的水滴，颈部平滑、不夹碎字。
+    const lg::Rect chip{c.x-cw*.5f,glass.Bottom()-ch*.40f,cw,ch};
+    const lg::GlassShape lensShape{glass,H*.5f},chipShape{chip,ch*.5f};
+
+    lg::GlassPaint g;
+    g.shape=lensShape;g.material=mat;g.has_lens=true;g.lens=lens;g.mode=lg::KitMode::Refract;g.press=1.0f;g.dark=dark_;
+    g.alpha=std::clamp(pop,0.0f,1.0f);
+    const float sp=std::hypot(lens_vel_.x,lens_vel_.y);
+    g.light.aim=sp>40.0f?std::atan2(-lens_vel_.y,-lens_vel_.x):-1.5707963f;   // 高光迎着来向
+    g.light.aim_mix=std::min(1.0f,sp/1600.0f);
+    g.neighbors=&chipShape;g.neighbor_count=1;g.smooth_k=10.0f*grow;
+    g.overlays=ov.data();g.overlay_count=n;
+    if(rotated||!lg::PaintGlass(p,*this,g)){DrawLensFallback(p,glass,c);return;}
+
+    // 小珠：同一块玻璃（融合），里面一点奶白让字看得清。
+    std::array<lg::GlassOverlay,lg::kMaxGlassOverlays> co=ov;int cn=std::min(n,lg::kMaxGlassOverlays-1);
+    {lg::GlassOverlay& m=co[cn++];m.kind=lg::OverlayKind::Rect;m.rect=chip.Inset(-2,-2);m.radius=ch*.5f+2;m.color=dark_?lg::Color::Hex(0x1d2a26,.78f):lg::Color::Hex(0xffffff,.86f);}
+    lg::GlassPaint d=g;
+    d.shape=chipShape;d.neighbors=&lensShape;d.neighbor_count=1;
+    d.lens=lg::kit::PressedLens(1.0f,cw,ch,cw,ch,0.0f,o);d.lens.unit=1.0f;d.lens.hx=cw*.5f;d.lens.hy=ch*.5f;d.lens.radius=ch*.5f-1.0f;
+    d.lens.bevel=ch*.32f;d.lens.refract=14.0f;d.lens.mag=0.0f;d.lens.blur_center=1.2f;d.lens.blur_edge=1.6f;
+    d.lens.shadow_opacity=0.0f;
+    d.overlays=co.data();d.overlay_count=cn;
+    lg::PaintGlass(p,*this,d);
+    if(pop>.35f)p.DrawText(label,chip,lg::TextRole::CaptionStrong,dark_?C(0xf2f5ef,std::min(1.0f,(pop-.35f)*2.5f)):C(0x1d2b22,std::min(1.0f,(pop-.35f)*2.5f)),lg::Align::Center);
+}
+// 无玻璃宿主 / 页面旋转时的兜底：放大内容裁成胶囊 + 一圈高光边（仍是同一形状与弹簧）。
+void PdfCanvas::DrawLensFallback(lg::Painter& p,const lg::Rect& glass,lg::Point origin){
+    const float rad=glass.h*.5f;
+    p.DrawGlow(glass,rad,C(0x000000,dark_?.45f:.22f),1.0f);
+    p.PushRoundedClip(glass,rad);
+    p.FillRect(glass,dark_?C(0x1a2420):C(0xeef2ea));
     p.PushScale(origin,lens_factor_,lens_factor_);
     bool loading=false;
+    const float hw=glass.w*.5f/lens_factor_,hh=glass.h*.5f/lens_factor_;
+    const lg::Point lp{origin.x-absolute_.x,origin.y-absolute_.y};
     for(int page:visible_){
         const auto r=PageRect(page).Offset(absolute_.x,absolute_.y-scroll_);
         const auto local=PageRect(page).Offset(0,-scroll_);
-        const float hw=lensArea.w*.5f/lens_factor_,hh=lensArea.h*.5f/lens_factor_;
-        if(local.Right()<lens_point_.x-hw||local.x>lens_point_.x+hw||local.Bottom()<lens_point_.y-hh||local.y>lens_point_.y+hh)continue;
+        if(local.Right()<lp.x-hw||local.x>lp.x+hw||local.Bottom()<lp.y-hh||local.y>lp.y+hh)continue;
         p.FillRect(r,C(ToneColor(tone_,0xffffff)));
         const int rot=Rot();
         if(rot){p.PushRotate({r.x+r.w*.5f,r.y+r.h*.5f},static_cast<float>(rot));unrotated_=true;}
@@ -749,10 +940,8 @@ void PdfCanvas::DrawLens(lumen::Painter& p){
     }
     p.PopTransform();
     p.PopClip();
-    p.StrokeRoundedRect(frame,2,C(0xf2f2f2,.9f),1.5f);
-    const auto label=L"放大镜 "+std::to_wstring(static_cast<int>(lens_factor_))+(lens_factor_-std::floor(lens_factor_)>.01f?L".5":L"")+L"×";
-    const lumen::Rect tag{frame.x+6,frame.Bottom()-24,78,18};
-    p.FillRoundedRect(tag,4,C(0x000000,.6f));p.DrawText(label,tag,lumen::TextRole::Caption,C(0xf2f2f2),lumen::Align::Center);
+    p.StrokeRoundedRect(glass.Inset(.75f,.75f),rad-.75f,C(0xffffff,.85f),1.5f);
+    p.StrokeRoundedRect(glass.Inset(-.5f,-.5f),rad+.5f,C(0x000000,.16f),1.0f);
 }
 void PdfCanvas::FitPage(){horizontal_=0;fit_=Fit::Page;LayoutPages();GoTo(current_page_);if(zoom_changed)zoom_changed(ActualZoom());}
 void PdfCanvas::FitWidth(){
@@ -787,7 +976,7 @@ void PdfCanvas::StepPage(int direction){
 void PdfCanvas::Selection(int page,std::vector<Annotation> annotations,int selected){
     annotations_page_=page;annotations_=std::move(annotations);selected_annotation_=selected;moving_.reset();
     if(page>=0&&page<static_cast<int>(pages_.size())){
-        lumen::TextLayout measure;
+        lg::TextLayout measure;
         for(auto& a:annotations_)if(a.type==Tool::Text&&a.lumenText&&a.rotation==0)a.bounds=FitTextBounds(a,pages_[page],measure);
     }
     Invalidate();
@@ -809,7 +998,7 @@ void PdfCanvas::SearchResults(std::vector<SearchHit> hits,int current,bool revea
     }else search_.reset();
     Invalidate();
 }
-lumen::Rect PdfCanvas::ScrollThumb()const{
+lg::Rect PdfCanvas::ScrollThumb()const{
     const float track=std::max(1.0f,absolute_.h-8);
     const float h=std::min(track,std::max(32.0f,track*absolute_.h/std::max(1.0f,content_height_)));
     const float y=scroll_/std::max(1.0f,content_height_-absolute_.h)*(track-h);
@@ -872,8 +1061,9 @@ void PdfCanvas::Scroll(float delta,bool smooth){
 }
 bool PdfCanvas::OnAnimate(float dt){
     const bool base=Control::OnAnimate(dt);
+    const bool lensMoving=AnimateLens(dt);
     const float before=scroll_;
-    bool moving=lumen::EaseTo(scroll_,target_scroll_,dt,kMotion,.1f);
+    bool moving=lg::kit::EaseTo(scroll_,target_scroll_,dt,kMotion,.1f);
     if(page_drag_.active){
         // 拖到上下边缘自动滚动，越靠边越快；滚动期间预览顺序同步更新。
         const float zone=std::min(64.0f,absolute_.h*.2f),y=page_drag_.mouse.y;float push=0;
@@ -882,7 +1072,7 @@ bool PdfCanvas::OnAnimate(float dt){
         UpdatePageDrag();moving=true;
     }
     if(file_drag_){
-        lumen::Point local{};
+        lg::Point local{};
         if(!PagedActive()&&CursorLocal(local)&&local.y>=-8&&local.y<=absolute_.h+8){
             const float zone=std::min(64.0f,absolute_.h*.2f),y=local.y;float push=0;
             if(y<zone)push=-std::min(1.5f,(zone-y)/zone);else if(y>absolute_.h-zone)push=std::min(1.5f,(y-(absolute_.h-zone))/zone);
@@ -904,21 +1094,21 @@ bool PdfCanvas::OnAnimate(float dt){
         for(size_t i=0;i<shown_.size();++i){
             if(page_drag_.active&&InDragGroup(static_cast<int>(i)))continue;
             auto& v=shown_[i];const auto& t=layout_[i].rect;
-            settling|=lumen::EaseTo(v.x,t.x,dt,kMotion,.15f);
-            settling|=lumen::EaseTo(v.y,t.y,dt,kMotion,.15f);
+            settling|=lg::kit::EaseTo(v.x,t.x,dt,kMotion,.15f);
+            settling|=lg::kit::EaseTo(v.y,t.y,dt,kMotion,.15f);
             v.w=t.w;v.h=t.h;
         }
-        settling|=lumen::EaseTo(lift_,page_drag_.active?1.0f:0.0f,dt,kMotion,.002f);
+        settling|=lg::kit::EaseTo(lift_,page_drag_.active?1.0f:0.0f,dt,kMotion,.002f);
         if(!settling&&!page_drag_.active){motion_=false;lifted_.clear();lift_=0;}
         RequestVisible();Invalidate();
         moving=moving||motion_;
     }
     for(size_t i=0;i<hover_mix_.size();++i){
         const float target=static_cast<int>(i)==hover_page_&&!page_drag_.active?1.0f:0.0f;
-        if(hover_mix_[i]!=target){if(lumen::EaseTo(hover_mix_[i],target,dt,kMotion,.01f))moving=true;Invalidate();}
+        if(hover_mix_[i]!=target){if(lg::kit::EaseTo(hover_mix_[i],target,dt,kMotion,.01f))moving=true;Invalidate();}
     }
     if(loading_){spin_=std::fmod(spin_+dt*300.0f,360.0f);Invalidate();}
-    return base||moving||loading_;
+    return base||moving||loading_||lensMoving;
 }
 bool PdfCanvas::OnHWheel(float delta){
     if(presenting_)return true;
@@ -934,6 +1124,12 @@ bool PdfCanvas::OnWheel(float delta){
     if(lens_on_&&(GetKeyState(VK_MENU)&0x8000)&&view_==View::Reading){MagnifierFactor(lens_factor_+(delta>0?.5f:-.5f));return true;}
     if((GetKeyState(VK_CONTROL)&0x8000)&&view_==View::Reading){Zoom(std::pow(1.1f,delta));return true;}
     if((GetKeyState(VK_CONTROL)&0x8000)&&view_==View::Pages){GridZoom(std::pow(1.1f,delta));return true;}
+    // #8：按住空格滚轮 = 缩放（空格拖动平移的同一只手）；单手模式下按住右键滚轮也缩放。
+    const bool rightHeld=right_nav_&&(GetKeyState(VK_RBUTTON)&0x8000)!=0;
+    if(view_==View::Reading&&((space_held_&&(GetKeyState(VK_SPACE)&0x8000)!=0)||rightHeld)){
+        if(rightHeld){right_used_=true;if(right_pan_){panning_=false;right_pan_=false;}}   // 缩放后旧的平移基准失效
+        Zoom(std::pow(1.1f,delta));return true;
+    }
     // 拖动页面时仍可用滚轮滚动（预览顺序在动画帧中跟随更新）。
     if((dragging_&&!page_drag_.active)||scrollbar_drag_)return true;
     if((GetKeyState(VK_SHIFT)&0x8000)&&view_==View::Reading)return OnHWheel(-delta);
@@ -1009,12 +1205,12 @@ bool PdfCanvas::OnKey(uint32_t key){
     if(key==VK_END&&!pages_.empty()){GoTo(static_cast<int>(pages_.size())-1);if(page_changed)page_changed(current_page_);return true;}
     return false;
 }
-int PdfCanvas::Hit(lumen::Point p)const{
-    const lumen::Point c{p.x,p.y+scroll_};
+int PdfCanvas::Hit(lg::Point p)const{
+    const lg::Point c{p.x,p.y+scroll_};
     if(Grid()){for(auto it=visible_.rbegin();it!=visible_.rend();++it)if(PageRect(*it).Contains(c))return *it;return -1;}
     for(int i:visible_)if(layout_[i].rect.Contains(c))return i;return -1;
 }
-Point PdfCanvas::PagePoint(int page,lumen::Point p)const{
+Point PdfCanvas::PagePoint(int page,lg::Point p)const{
     const auto& l=layout_[page];const auto& info=pages_[page];const auto box=PageRect(page);
     const float x=p.x-box.x,y=p.y+scroll_-box.y,w=info.width*l.scale,h=info.height*l.scale;float u=x,v=y;
     switch(Rot()){case 90:u=y;v=h-x;break;case 180:u=w-x;v=h-y;break;case 270:u=w-y;v=x;break;default:break;}
@@ -1041,7 +1237,7 @@ bool PdfCanvas::HandActive()const{
     if(view_!=View::Reading||pages_.empty()||draft_)return false;
     return hand_tool_||(space_held_&&(GetKeyState(VK_SPACE)&0x8000)!=0);
 }
-void PdfCanvas::OnMouseDown(lumen::Point local,uint32_t buttons){
+void PdfCanvas::OnMouseDown(lg::Point local,uint32_t buttons){
     const bool middle=(buttons&MK_MBUTTON)!=0;
     if(presenting_&&view_==View::Reading){
         // 演示：单击链接跳转，其它位置下一页。记下时间，指针输入随后补报的双击不再重复翻页。
@@ -1051,10 +1247,20 @@ void PdfCanvas::OnMouseDown(lumen::Point local,uint32_t buttons){
         if(page>=0)if(const Link* link=LinkAt(page,PagePoint(page,local))){if(activate_link)activate_link(*link);return;}
         FlipRow(1,true);return;
     }
+    if((buttons&MK_RBUTTON)&&!(buttons&1)&&!middle){
+        // 右键：开启单手操作时开始平移（原地抬起仍弹菜单，见 ShowContextMenu）；未开启时照旧只在抬起时弹菜单。
+        right_pan_=false;right_used_=false;
+        if(!right_nav_||view_!=View::Reading||pages_.empty()||draft_||zoom_drag_||redact_drag_)return;
+        Focus();right_pan_=panning_=true;pan_origin_=local;pan_scroll_=target_scroll_=scroll_;pan_horizontal_=horizontal_;
+        dragging_=false;selecting_text_=false;press_link_.reset();Invalidate();return;
+    }
     if(!(buttons&1)&&!middle)return;Focus();
     const bool onScrollbar=local.x>=absolute_.w-18&&content_height_>absolute_.h;
-    if(zoom_box_&&(buttons&1)&&!onScrollbar&&view_==View::Reading){zoom_origin_=local;zoom_drag_=lumen::Rect{local.x,local.y,0,0};dragging_=false;Invalidate();return;}
-    if(!onScrollbar&&(middle?view_==View::Reading&&!pages_.empty()&&!draft_:HandActive())){
+    if(zoom_box_&&(buttons&1)&&!onScrollbar&&view_==View::Reading){zoom_origin_=local;zoom_drag_=lg::Rect{local.x,local.y,0,0};dragging_=false;Invalidate();return;}
+    // 常驻抓手（默认工具）按在可填写的表单域上：照常交给表单（与 Acrobat 一致）；空格临时抓手、中键仍然平移。
+    const bool handOnField=!middle&&hand_tool_&&!(space_held_&&(GetKeyState(VK_SPACE)&0x8000)!=0)&&editable_&&tool_==Tool::Select&&[&]{
+        const int page=Hit(local);return page>=0&&FieldAt(page,PagePoint(page,local))!=nullptr;}();
+    if(!onScrollbar&&!handOnField&&(middle?view_==View::Reading&&!pages_.empty()&&!draft_:HandActive())){
         // 手型拖动：记录起点，之后按位移直接设置滚动位置（不走平滑动画，跟手）。
         panning_=true;pan_origin_=local;pan_scroll_=target_scroll_=scroll_;pan_horizontal_=horizontal_;
         dragging_=false;selecting_text_=false;press_link_.reset();Invalidate();return;
@@ -1163,12 +1369,12 @@ void PdfCanvas::OnMouseDown(lumen::Point local,uint32_t buttons){
     area_highlight_=(GetKeyState(VK_CONTROL)&0x8000)!=0;highlight_preview_.clear();
     if(IsMarkupTool(tool_))RequestHighlight();Invalidate();
 }
-void PdfCanvas::OnMouseMove(lumen::Point local,uint32_t){
+void PdfCanvas::OnMouseMove(lg::Point local,uint32_t){
     scrollbar_hover_=local.x>=absolute_.w-18;
-    if(lens_on_){const bool inside=!scrollbar_hover_&&!presenting_;if(inside||lens_inside_){lens_point_=local;lens_inside_=inside;RequestLens();Invalidate();}}
+    if(lens_on_){const bool inside=!scrollbar_hover_&&!presenting_;if(inside||lens_inside_){lens_point_=local;lens_inside_=inside;RequestLens();Animate();Invalidate();}}
     if(zoom_drag_){
         const float x=std::clamp(local.x,0.0f,absolute_.w),y=std::clamp(local.y,0.0f,absolute_.h);
-        zoom_drag_=lumen::Rect{std::min(zoom_origin_.x,x),std::min(zoom_origin_.y,y),std::abs(x-zoom_origin_.x),std::abs(y-zoom_origin_.y)};Invalidate();return;
+        zoom_drag_=lg::Rect{std::min(zoom_origin_.x,x),std::min(zoom_origin_.y,y),std::abs(x-zoom_origin_.x),std::abs(y-zoom_origin_.y)};Invalidate();return;
     }
     if(scrollbar_drag_){
         const float track=std::max(1.0f,absolute_.h-8-ScrollThumb().h);
@@ -1276,9 +1482,14 @@ void PdfCanvas::OnMouseMove(lumen::Point local,uint32_t){
     }
     PlaceEditor();Invalidate();
 }
-void PdfCanvas::OnMouseUp(lumen::Point local,uint32_t){
+void PdfCanvas::OnMouseUp(lg::Point local,uint32_t){
     if(zoom_drag_){const auto r=*zoom_drag_;ZoomBox(false);ZoomToRect(r);(void)local;return;}
     if(scrollbar_drag_){scrollbar_drag_=false;Invalidate();return;}
+    if(panning_&&right_pan_){
+        panning_=false;right_pan_=false;
+        if(std::abs(local.x-pan_origin_.x)+std::abs(local.y-pan_origin_.y)>4)right_used_=true;
+        Invalidate();return;
+    }
     if(panning_){
         panning_=false;
         // 常驻手型工具下原地单击仍可打开链接（与 Acrobat 一致）。
@@ -1386,7 +1597,7 @@ void PdfCanvas::Draft(std::optional<Annotation> value,int page){
     }
     target_scroll_=scroll_;PlaceEditor();Invalidate();
 }
-void PdfCanvas::DrawGhost(lumen::Painter& p,int page)const{
+void PdfCanvas::DrawGhost(lg::Painter& p,int page)const{
     if(!ghost_||!ghost_->bitmap||ghost_->request.page!=page)return;
     int id=-1;Rect to{};
     if(moving_&&!draft_&&down_page_==page){id=moving_->id;to=moving_->bounds;}
@@ -1413,25 +1624,25 @@ void PdfCanvas::PlaceEditor(){
     editor_layout(ScreenRect(draft_page_,value.bounds),absolute_,layout_[draft_page_].scale,dpi_);
     for(size_t i=0;i<ChildCount();++i)if(ChildVisible(i))ArrangeChildAt(i);
 }
-int PdfCanvas::HandleAt(const Annotation& a,lumen::Point local)const{
+int PdfCanvas::HandleAt(const Annotation& a,lg::Point local)const{
     if(a.type==Tool::Note||a.readOnly||(IsMarkupTool(a.type)&&!a.areaHighlight))return -1;
     if(IsLineTool(a.type)&&a.points.size()==2){
         for(int i=0;i<2;++i){auto r=ScreenRect(annotations_page_,{a.points[i].x,a.points[i].y,0,0});if(std::hypot(local.x+absolute_.x-r.x,local.y+absolute_.y-r.y)<8)return i;}
         return -1;
     }
     const auto r=ScreenRect(draft_?draft_page_:annotations_page_,a.bounds).Inset(-6,-6);
-    const lumen::Point point{local.x+absolute_.x,local.y+absolute_.y};
-    const lumen::Point handles[]={{r.x,r.y},{r.x+r.w/2,r.y},{r.Right(),r.y},
+    const lg::Point point{local.x+absolute_.x,local.y+absolute_.y};
+    const lg::Point handles[]={{r.x,r.y},{r.x+r.w/2,r.y},{r.Right(),r.y},
         {r.x,r.y+r.h/2},{r.Right(),r.y+r.h/2},{r.x,r.Bottom()},{r.x+r.w/2,r.Bottom()},{r.Right(),r.Bottom()}};
     for(int i=0;i<8;++i)if(!(a.type==Tool::Image&&(i==1||i==3||i==4||i==6))&&std::abs(point.x-handles[i].x)<7&&std::abs(point.y-handles[i].y)<7)return PageHandle(i);
     return -1;
 }
-lumen::CursorShape PdfCanvas::CursorAt(lumen::Point local)const{
-    using Shape=lumen::CursorShape;
+lg::CursorShape PdfCanvas::CursorAt(lg::Point local)const{
+    using Shape=lg::CursorShape;
     if(panning_||page_drag_.active)return Shape::SizeAll;
     if(presenting_)return hover_link_>=0?Shape::Hand:Shape::Arrow;
     if(zoom_box_&&view_==View::Reading&&local.x<absolute_.w-18)return Shape::Cross;
-    if(HandActive()&&local.x<absolute_.w-18)return Shape::Hand;
+    if(HandActive()&&local.x<absolute_.w-18&&!(hand_tool_&&editable_&&tool_==Tool::Select&&hover_field_>=0))return Shape::Hand;
     if(view_!=View::Reading||!editable_)return Shape::Arrow;
     const bool captured=moving_&&dragging_;
     if(!captured&&(scrollbar_drag_||local.x>=absolute_.w-18))return Shape::Arrow;
@@ -1451,7 +1662,7 @@ lumen::CursorShape PdfCanvas::CursorAt(lumen::Point local)const{
     if(tool_==Tool::Text||(IsMarkupTool(tool_)&&!area_highlight_))return Shape::IBeam;
     return hover_annotation_>=0||(tool_==Tool::Select&&hover_link_>=0)?Shape::Hand:Shape::Arrow;
 }
-void PdfCanvas::DrawSelection(lumen::Painter& p,const Annotation& a,bool hover)const{
+void PdfCanvas::DrawSelection(lg::Painter& p,const Annotation& a,bool hover)const{
     const int page=draft_?draft_page_:annotations_page_;
     auto handle=[&](float x,float y){
         p.FillRoundedRect({x-4.5f,y-4.5f,9,9},4.5f,C(0xffffff));
@@ -1473,7 +1684,7 @@ void PdfCanvas::DrawSelection(lumen::Painter& p,const Annotation& a,bool hover)c
     handle(r.x,r.y);handle(r.Right(),r.y);handle(r.x,r.Bottom());handle(r.Right(),r.Bottom());
     if(a.type!=Tool::Image){handle(r.x+r.w/2,r.y);handle(r.x,r.y+r.h/2);handle(r.Right(),r.y+r.h/2);handle(r.x+r.w/2,r.Bottom());}
 }
-void PdfCanvas::OnMouseDoubleClick(lumen::Point p){
+void PdfCanvas::OnMouseDoubleClick(lg::Point p){
     if(view_==View::Pages){if(!page_drag_.active&&open_page){const int page=Hit(p);if(page>=0)open_page(page);}return;}
     // 三击的第三下（或演示中刚处理过的单击）：指针输入会紧接着再报一次双击，忽略。
     if(GetTickCount64()-triple_tick_<=50)return;
@@ -1509,10 +1720,10 @@ bool PdfCanvas::HasTextSelection()const{
     for(const auto& s:text_selection_.spans)if(!s.quads.empty())return true;
     return false;
 }
-int PdfCanvas::PageNear(lumen::Point local)const{
+int PdfCanvas::PageNear(lg::Point local)const{
     const int hit=Hit(local);if(hit>=0)return hit;
     // 页间空白或视口外：取最近的页，纵向距离优先（拖到两页之间时归上下最近的那页）。
-    const lumen::Point c{local.x,local.y+scroll_};int best=-1;float bestDistance=1e30f;
+    const lg::Point c{local.x,local.y+scroll_};int best=-1;float bestDistance=1e30f;
     for(int i:visible_){
         const auto& r=layout_[i].rect;
         const float dx=c.x<r.x?r.x-c.x:c.x>r.Right()?c.x-r.Right():0.0f;
@@ -1546,7 +1757,7 @@ void PdfCanvas::RequestSpans(){
         request_highlight(q);
     }
 }
-void PdfCanvas::ExtendSelection(lumen::Point local){
+void PdfCanvas::ExtendSelection(lg::Point local){
     const int page=PageNear(local);if(page<0||text_selection_.page<0)return;
     const Point point=ClampPoint(PagePoint(page,local),pages_[page]);
     auto& t=text_selection_;
@@ -1638,7 +1849,8 @@ const Link* PdfCanvas::LinkAt(int page,Point p)const{
     for(auto it=list.rbegin();it!=list.rend();++it)if(it->bounds.Contains(p))return &*it;
     return nullptr;
 }
-bool PdfCanvas::ShowContextMenu(lumen::Point window_dip){
+bool PdfCanvas::ShowContextMenu(lg::Point window_dip){
+    if(right_used_){right_used_=false;return true;}   // 右键拖动 / 右键滚轮缩放后抬起：吞掉菜单
     if(pages_.empty())return false;
     if(presenting_&&view_==View::Reading){FlipRow(-1,true);return true;}
     if(view_==View::Reading){if(!context_menu)return false;context_menu(window_dip);return true;}
@@ -1700,7 +1912,7 @@ void PdfCanvas::OnFileDrop(std::vector<std::wstring> paths){
     // Shift = 保持原有行为（在新标签打开）。
     int insert=-1;
     if((GetAsyncKeyState(VK_SHIFT)&0x8000)==0&&CanInsertFiles()){
-        lumen::Point local{};
+        lg::Point local{};
         insert=CursorLocal(local)?FileInsertPoint(local):file_insert_;
     }
     file_drag_=false;file_insert_=-1;Invalidate();
@@ -1712,7 +1924,7 @@ void PdfCanvas::OnFileDrag(bool over){
     if(file_drag_){file_insert_=-1;UpdateFileDrag();Animate();}   // OnAnimate 持续轮询光标，直到离开 / 松手
     Invalidate();
 }
-bool PdfCanvas::CursorLocal(lumen::Point& local)const{
+bool PdfCanvas::CursorLocal(lg::Point& local)const{
     const auto hwnd=native_window?static_cast<HWND>(native_window()):nullptr;
     POINT pt{};if(!hwnd||!GetCursorPos(&pt)||!ScreenToClient(hwnd,&pt))return false;
     const UINT dpi=GetDpiForWindow(hwnd);const float scale=dpi?static_cast<float>(dpi)/96.0f:1.0f;   // 与 LUMEN 的 DipFromScreen 一致
@@ -1720,17 +1932,17 @@ bool PdfCanvas::CursorLocal(lumen::Point& local)const{
     return true;
 }
 void PdfCanvas::UpdateFileDrag(){
-    lumen::Point local{};if(!file_drag_||!CursorLocal(local))return;
-    lumen::Rect line{};const int index=FileInsertPoint(local,&line);
+    lg::Point local{};if(!file_drag_||!CursorLocal(local))return;
+    lg::Rect line{};const int index=FileInsertPoint(local,&line);
     if(index!=file_insert_||line.x!=file_line_.x||line.y!=file_line_.y||line.w!=file_line_.w||line.h!=file_line_.h){file_insert_=index;file_line_=line;Invalidate();}
 }
-int PdfCanvas::FileInsertPoint(lumen::Point local,lumen::Rect* line)const{
+int PdfCanvas::FileInsertPoint(lg::Point local,lg::Rect* line)const{
     const int n=static_cast<int>(layout_.size());
     if(n==0||n!=static_cast<int>(pages_.size()))return -1;
-    const lumen::Point c{local.x,local.y+scroll_};   // 内容坐标
-    const auto vertical=[](float x,const lumen::Rect& r){return lumen::Rect{x-1.5f,r.y-6,3,r.h+12};};
-    const auto horizontal=[](float y,const lumen::Rect& r){return lumen::Rect{r.x-16,y-1.5f,r.w+32,3};};
-    int index=n;lumen::Rect mark{};
+    const lg::Point c{local.x,local.y+scroll_};   // 内容坐标
+    const auto vertical=[](float x,const lg::Rect& r){return lg::Rect{x-1.5f,r.y-6,3,r.h+12};};
+    const auto horizontal=[](float y,const lg::Rect& r){return lg::Rect{r.x-16,y-1.5f,r.w+32,3};};
+    int index=n;lg::Rect mark{};
     if(Grid()){
         // 页面网格：复用拖动重排的落点判断（拖动组为空）。线画在落点两侧页的缝隙里，行首 / 行尾按光标所在行取页的一侧。
         index=std::clamp(DropIndex(c),0,n);
@@ -1775,7 +1987,7 @@ int PdfCanvas::FileInsertPoint(lumen::Point local,lumen::Rect* line)const{
     if(line)*line=mark;
     return index;
 }
-void PdfCanvas::DrawFileInsert(lumen::Painter& p)const{
+void PdfCanvas::DrawFileInsert(lg::Painter& p)const{
     if(!file_drag_||file_insert_<0)return;
     const auto line=file_line_.Offset(absolute_.x,absolute_.y-scroll_);
     if(line.Bottom()<absolute_.y||line.y>absolute_.Bottom()||line.Right()<absolute_.x||line.x>absolute_.Right())return;
@@ -1786,17 +1998,17 @@ void PdfCanvas::DrawFileInsert(lumen::Painter& p)const{
     std::wstring text=file_insert_<=0?L"插入到文档开头":file_insert_>=n?L"插入到文档末尾":L"插入到第 "+std::to_wstring(file_insert_+1)+L" 页之前";
     text+=L"  ·  按住 Shift 改为打开";
     const float w=std::min(absolute_.w-16,static_cast<float>(text.size())*12.5f+24),h=26;
-    lumen::Rect chip;
+    lg::Rect chip;
     if(flat){chip={std::clamp(line.x+line.w*.5f-w*.5f,absolute_.x+8,absolute_.Right()-w-8),line.y-h-8>=absolute_.y+4?line.y-h-8:line.Bottom()+8,w,h};}
     else{
         const float x=line.Right()+10+w<=absolute_.Right()-8?line.Right()+10:line.x-10-w;
         chip={std::clamp(x,absolute_.x+8,absolute_.Right()-w-8),std::clamp(line.y+8,absolute_.y+8,absolute_.Bottom()-h-8),w,h};
     }
     p.FillRoundedRect(chip,6,C(0x2f6fe4,.96f));
-    p.DrawText(text,chip,lumen::TextRole::CaptionStrong,C(0xffffff),lumen::Align::Center);
+    p.DrawText(text,chip,lg::TextRole::CaptionStrong,C(0xffffff),lg::Align::Center);
 }
 // —— 网格拖动重排 ——
-lumen::Rect PdfCanvas::PageRect(int page)const{
+lg::Rect PdfCanvas::PageRect(int page)const{
     if(Grid()&&page>=0&&page<static_cast<int>(shown_.size()))return shown_[page];
     return layout_[page].rect;
 }
@@ -1809,7 +2021,7 @@ std::vector<int> PdfCanvas::DragOrder(int insert)const{
     order.insert(order.begin()+insert,page_drag_.group.begin(),page_drag_.group.end());
     return order;
 }
-int PdfCanvas::DropIndex(lumen::Point c)const{
+int PdfCanvas::DropIndex(lg::Point c)const{
     // 光标所在格子：左半（单列时上半）插到它前面，右半（下半）插到它后面；落在拖动组自己的空位上保持不变。
     const int n=static_cast<int>(layout_.size());
     if(grid_rows_.empty()||n==0)return page_drag_.insert;
@@ -1843,12 +2055,12 @@ void PdfCanvas::BeginPageDrag(){
 }
 void PdfCanvas::UpdatePageDrag(){
     if(!page_drag_.active||shown_.size()!=layout_.size())return;
-    const lumen::Point content{page_drag_.mouse.x,page_drag_.mouse.y+scroll_};
+    const lg::Point content{page_drag_.mouse.x,page_drag_.mouse.y+scroll_};
     const int insert=DropIndex(content);
     if(insert!=page_drag_.insert){page_drag_.insert=insert;order_=DragOrder(insert);LayoutPages();}
     // 抓住的页面跟手（不缓动，避免拖拽发飘）；同组其它页在它身后错开叠放。
     const int grabbed=page_drag_.grabbed;const auto& t=layout_[grabbed].rect;
-    const lumen::Rect card{content.x-std::clamp(page_drag_.grab.x,0.0f,t.w),content.y-std::clamp(page_drag_.grab.y,0.0f,t.h),t.w,t.h};
+    const lg::Rect card{content.x-std::clamp(page_drag_.grab.x,0.0f,t.w),content.y-std::clamp(page_drag_.grab.y,0.0f,t.h),t.w,t.h};
     shown_[grabbed]=card;int rank=0;
     for(int page:page_drag_.group){
         if(page==grabbed)continue;
@@ -1888,7 +2100,7 @@ void PdfCanvas::PreviewOrder(const std::vector<int>& order){
     const bool reading=view_==View::Reading&&!layout_.empty();
     ViewState state;if(reading)state=CurrentView();
     {std::vector<PageInfo> pages(n);for(int pos=0;pos<n;++pos)pages[pos]=pages_[order[pos]];pages_=std::move(pages);}
-    if(static_cast<int>(shown_.size())==n){std::vector<lumen::Rect> v(n);for(int pos=0;pos<n;++pos)v[pos]=shown_[order[pos]];shown_=std::move(v);}
+    if(static_cast<int>(shown_.size())==n){std::vector<lg::Rect> v(n);for(int pos=0;pos<n;++pos)v[pos]=shown_[order[pos]];shown_=std::move(v);}
     if(static_cast<int>(hover_mix_.size())==n){std::vector<float> v(n);for(int pos=0;pos<n;++pos)v[pos]=hover_mix_[order[pos]];hover_mix_=std::move(v);}
     DropLens();placeholders_.clear();{std::map<TileKey,Tile> tiles;for(auto& [key,tile]:tiles_){TileKey k=key;k.page=remap(k.page);tile.request.key.page=k.page;tiles.insert_or_assign(k,std::move(tile));}tiles_=std::move(tiles);}
     for(auto& [key,token]:pending_){(void)key;token->store(true);}pending_.clear();wanted_.clear();

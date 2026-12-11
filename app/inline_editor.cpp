@@ -1,10 +1,10 @@
 #include "inline_editor.h"
 #include "text_layout.h"
-#include <lumen/Window.h>
+#include <lg/Window.h>
 #include <algorithm>
 #include <cmath>
 namespace lpdf {
-class InlineEditor::EditorControl final : public lumen::TextBox {
+class InlineEditor::EditorControl final : public lg::TextBox {
 public:
     InlineEditor* editor{};
     using TextBox::Undo;
@@ -30,11 +30,11 @@ protected:
     bool AcceptsTextDrop()const noexcept override{return false;}
 };
 InlineEditor::~InlineEditor(){if(control_)static_cast<EditorControl*>(control_.Get())->editor=nullptr;}
-void InlineEditor::Attach(lumen::Panel& parent){
+void InlineEditor::Attach(lg::Panel& parent){
     if(control_)return;
     auto& field=parent.Add<EditorControl>();field.editor=this;
     field.Multiline(true).WordWrap(true).Chrome(false).ContentPadding(2).MaxLength(65536)
-        .TextBackdrop(lumen::Color::Hex(0xffffff)).SelectionFill(lumen::Color::Hex(0x4799ee,.30f))
+        .TextBackdrop(lg::Color::Hex(0xffffff)).SelectionFill(lg::Color::Hex(0x4799ee,.30f))
         .AccessibleName(L"页内文字编辑器").Visible(false);
     field.OnTextChanged([this](std::wstring_view){if(active_&&changed)changed();});
     field.OnComposingChanged([this](bool){if(active_&&changed)changed();});
@@ -49,14 +49,14 @@ void InlineEditor::ApplyFont(){
     if(!control_)return;
     Annotation a;a.fontSize=fontSize_;a.textFormat=format_;
     control_->Typography(AnnotationTypography(a,scale_)).ContentPadding(2.0f*scale_)
-        .Foreground(lumen::Color::Hex(format_.color,opacity_));
+        .Foreground(lg::Color::Hex(format_.color,opacity_));
 }
 void InlineEditor::Style(float size,const TextFormat& format){
     if(size==fontSize_&&format==format_)return;
     fontSize_=std::clamp(size,6.0f,96.0f);format_=format;ApplyFont();
 }
-void InlineEditor::Opacity(float value){opacity_=value;if(control_)control_->Foreground(lumen::Color::Hex(format_.color,opacity_));}
-void InlineEditor::Place(lumen::Rect bounds,lumen::Rect viewport,float scale,float dpi){
+void InlineEditor::Opacity(float value){opacity_=value;if(control_)control_->Foreground(lg::Color::Hex(format_.color,opacity_));}
+void InlineEditor::Place(lg::Rect bounds,lg::Rect viewport,float scale,float dpi){
     (void)dpi;
     if(!Active()||!parent_)return;
     if(std::abs(scale-scale_)>.0001f){scale_=scale;ApplyFont();}
@@ -64,11 +64,11 @@ void InlineEditor::Place(lumen::Rect bounds,lumen::Rect viewport,float scale,flo
     parent_->SetChildBounds(*control_,{bounds.x-origin.x,bounds.y-origin.y,bounds.w,bounds.h});
     control_->Visible(!bounds.Intersect(viewport).IsEmpty());
 }
-void InlineEditor::CaretAt(lumen::Point point,float dpi){
+void InlineEditor::CaretAt(lg::Point point,float dpi){
     (void)dpi;if(!Active())return;
     const auto r=control_->AbsoluteBounds();control_->PlaceCaret({point.x-r.x,point.y-r.y});
 }
-lumen::Size InlineEditor::FittedSize(float maximumWidth)const{
+lg::Size InlineEditor::FittedSize(float maximumWidth)const{
     if(!control_||!(scale_>0))return {};
     auto size=control_->ContentSize(std::max(.5f,(maximumWidth-4.0f)*scale_));
     return {size.w/scale_+4.0f,size.h/scale_+4.0f};

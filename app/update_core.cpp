@@ -380,7 +380,8 @@ std::string HostOf(std::string_view url) {
 
 InstallKind DetectInstallKind(const fs::path& exeDir) {
     std::error_code error;
-    return fs::exists(exeDir / L"unins000.exe", error) ? InstallKind::Installer : InstallKind::Portable;
+    const bool installed = fs::exists(exeDir / L"uninstall.exe", error) || fs::exists(exeDir / L"unins000.exe", error);
+    return installed ? InstallKind::Installer : InstallKind::Portable;
 }
 
 ApplyResult ApplyStagedFiles(const fs::path& staged, const fs::path& target, const fs::path& backup, int retries) {

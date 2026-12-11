@@ -1,10 +1,9 @@
 #pragma once
 #include "core/document.h"
 #include "page_tone.h"
-#include <lumen/Panel.h>
-#include <lumen/TextLayout.h>
-#include <lumen/Animate.h>
-#include <lumen/Painter.h>
+#include <lg/Control.h>
+#include <lg/Core.h>
+#include <lg/Kit.h>
 #include <d2d1_3.h>
 #include <wrl/client.h>
 #include <cmath>
@@ -33,7 +32,7 @@ inline std::vector<Quad> ResolveHighlight(Document& document,HighlightRequest& r
     }
     return document.HighlightQuads(request.page,request.start,request.end,request.fromStart,request.toEnd);
 }
-class PdfCanvas final : public lumen::Panel {
+class PdfCanvas final : public lg::Panel {
 public:
     enum class View { Reading, Thumbnails, Pages };
     explicit PdfCanvas(View view=View::Reading);
@@ -77,8 +76,8 @@ public:
     void Draft(std::optional<Annotation> value,int page=-1);
     std::function<void(int,int,Point)> edit_text;
     std::function<void()> commit_text;
-    lumen::Point ClientPoint(int page,Point p)const{auto r=ScreenRect(page,{p.x,p.y,0,0});return {r.x,r.y};}
-    std::function<void(lumen::Rect,lumen::Rect,float,float)> editor_layout;
+    lg::Point ClientPoint(int page,Point p)const{auto r=ScreenRect(page,{p.x,p.y,0,0});return {r.x,r.y};}
+    std::function<void(lg::Rect,lg::Rect,float,float)> editor_layout;
     std::function<void(Rect,bool)> draft_resized;
     void Selection(int page,std::vector<Annotation> annotations,int selected=-1);
     void SearchHighlight(std::optional<SearchHit> hit);
@@ -121,7 +120,7 @@ public:
     std::function<void(std::vector<fs::path>,int)> files_insert;
     std::function<void*()> native_window;
     // 画布局部坐标 → 拖入文件的插入点（0..页数，-1 = 无页面）；line 返回插入线（内容坐标）。公开以便测试。
-    int FileInsertPoint(lumen::Point local,lumen::Rect* line=nullptr)const;
+    int FileInsertPoint(lg::Point local,lg::Rect* line=nullptr)const;
     std::function<void(int,Rect)> text_selection;
     // 阅读视图的文字选择：拖动时按文字流高亮，松手后保留；Ctrl+C 或右键复制。Alt 拖动为区域复制。
     // 可以跨页拖动（拖到上下边缘自动滚动）；双击选词，三击选段。
@@ -149,12 +148,12 @@ public:
     void RedactMarks(std::vector<RedactionMark> marks){redact_marks_=std::move(marks);redact_hover_=-1;Invalidate();}
     void HighlightFields(bool on){highlight_fields_=on;Invalidate();}
     bool HighlightFields()const{return highlight_fields_;}
-    lumen::Rect FieldScreenRect(int page,Rect r)const{return page>=0&&page<static_cast<int>(layout_.size())?ScreenRect(page,r):lumen::Rect{};}
+    lg::Rect FieldScreenRect(int page,Rect r)const{return page>=0&&page<static_cast<int>(layout_.size())?ScreenRect(page,r):lg::Rect{};}
     // 把页内区域滚动到视口上部（已可见时不动）。
     void RevealRect(int page,Rect r);
     std::function<void(const Link*)> link_hover;
     std::function<void(Link)> activate_link;
-    std::function<void(lumen::Point)> context_menu;
+    std::function<void(lg::Point)> context_menu;
     std::function<void(int)> navigate;   // Alt+←/→：返回/前进
     // 页面配色（显示层）。切换后重新请求瓦片，旧配色的瓦片不再作为底图。
     // 双页（对开）阅读：cover=true 时首页单独成行（书籍排版）。只影响阅读视图。
@@ -164,7 +163,7 @@ public:
     void Tone(PageTone tone);
     PageTone Tone()const noexcept{return tone_;}
     // 右键：阅读视图为文字/链接菜单；页面与缩略图视图先选中光标下的页面。第二个参数为光标下页码（-1 为空白）。
-    std::function<void(lumen::Point,int)> page_menu;
+    std::function<void(lg::Point,int)> page_menu;
     // 阅读位置：页码 + 页内偏移（页面坐标）+ 缩放方式，缩放变化后仍指向同一位置。
     struct ViewState {int page{};float offset{};Fit fit{Fit::Page};float zoom{1};int rotation{};};
     // 临时视图旋转（顺时针 0 / 90 / 180 / 270°）：只改变阅读视图的显示，不改文件；页面视图与缩略图不受影响。
@@ -176,7 +175,7 @@ public:
     bool ZoomBoxActive()const noexcept{return zoom_box_;}
     std::function<void(bool)> zoom_box_changed;
     std::function<void(float)> box_zoomed;        // 框选放大完成后的实际缩放
-    void ZoomToRect(lumen::Rect local);          // 把画布局部坐标中的矩形放大到铺满视口并居中（记入可返回的历史）
+    void ZoomToRect(lg::Rect local);          // 把画布局部坐标中的矩形放大到铺满视口并居中（记入可返回的历史）
     bool ZoomBack();                              // 回到最近一次框选前的缩放与位置
     bool CanZoomBack()const noexcept{return !zoom_back_.empty();}
     // 放大镜：跟随指针的局部放大，高分辨率单独渲染；不影响任何工具操作。Alt+滚轮调整倍率。
@@ -184,7 +183,7 @@ public:
     bool MagnifierActive()const noexcept{return lens_on_;}
     float MagnifierFactor()const noexcept{return lens_factor_;}
     void MagnifierFactor(float factor);
-    void MagnifierAt(lumen::Point local){lens_point_=local;lens_inside_=true;RequestLens();Invalidate();}   // 自动化/冒烟用
+    void MagnifierAt(lg::Point local){lens_point_=local;lens_inside_=true;RequestLens();Animate();Invalidate();}   // 自动化/冒烟用
     std::function<void(bool)> magnifier_changed;
     bool MagnifierRendered()const noexcept{return lens_tile_.has_value();}
     // 朗读跟读：高亮当前句（页面坐标的逐行框）；follow 时句子不在视口内就滚过去。page<0 清除。
@@ -197,45 +196,48 @@ public:
     void GoToPoint(int page,float y);
     // 手型工具（与 Acrobat 相同）：H 常驻，按住空格临时启用，中键拖动也可平移。拖动同时平移纵向与横向。
     void HandTool(bool on){hand_tool_=on;if(!on)panning_=false;Invalidate();}
+    // #8 单手操作（设置里开启）：右键拖动平移、按住右键滚轮缩放；右键原地单击仍弹出菜单。
+    void RightMouseNav(bool on){right_nav_=on;if(!on&&right_pan_){right_pan_=false;panning_=false;}}
     // 翻页模式（非连续）：一次只显示当前一页（双页时一对），滚动到页边后整页翻过，PageDown 不会出现半页。
     void Paged(bool on);
     bool Paged()const noexcept{return paged_;}
     // 演示模式：黑底、整页居中、无边框与滚动条；单击 / 滚轮 / 方向键 / 空格翻页，右键上一页。
     void Presenting(bool on);
+    void Dark(bool on){dark_=on;}         // 外壳明暗：决定阅读井、滚动条与缩略图标签的颜色
     bool Presenting()const noexcept{return presenting_;}
     std::function<void()> exit_presentation;
     bool HandTool()const noexcept{return hand_tool_;}
     void SpaceHeld(bool down){if(space_held_!=down){space_held_=down;Invalidate();}}
     bool Panning()const noexcept{return panning_;}
 protected:
-    lumen::Size Measure(lumen::Size available,const lumen::Theme&) override;
-    void Arrange(const lumen::Rect&) override;
-    void Prepare(lumen::Painter&) override;
-    void Draw(lumen::Painter&,const lumen::Theme&) override;
+    lg::Size Measure(lg::Size available,const lg::Theme&) override;
+    void Arrange(const lg::Rect&) override;
+    void Prepare(lg::Painter&) override;
+    void Draw(lg::Painter&,const lg::Theme&) override;
     bool OnAnimate(float dt) override;
     bool OnWheel(float delta) override;
     void OnMouseLeave() override;
-    lumen::CursorShape CursorAt(lumen::Point) const override;
+    lg::CursorShape CursorAt(lg::Point) const override;
     bool CanPan() const noexcept override{return !draft_&&!scrollbar_drag_&&!moving_&&!page_drag_.active&&tool_==Tool::Select&&view_!=View::Pages&&!zoom_box_;}
     void PanBy(float,float dy) override{dragging_=false;Scroll(-dy,false);}
     void PanFling(float,float vy) override{Scroll(-vy*.20f);}
 
     bool OnHWheel(float delta) override;
     bool OnKey(uint32_t key) override;
-    void OnMouseDown(lumen::Point,uint32_t) override;
-    void OnMouseMove(lumen::Point,uint32_t) override;
-    void OnMouseUp(lumen::Point,uint32_t) override;
-    void OnMouseDoubleClick(lumen::Point) override;
+    void OnMouseDown(lg::Point,uint32_t) override;
+    void OnMouseMove(lg::Point,uint32_t) override;
+    void OnMouseUp(lg::Point,uint32_t) override;
+    void OnMouseDoubleClick(lg::Point) override;
     bool Focusable()const noexcept override{return true;}
     bool AcceptsFileDrop()const noexcept override{return true;}
     std::vector<std::wstring> FilterFileDrop(std::vector<std::wstring> paths)const override{return paths;}
     void OnFileDrop(std::vector<std::wstring>) override;
     void OnFileDrag(bool over) override;
-    bool ShowContextMenu(lumen::Point window_dip) override;
+    bool ShowContextMenu(lg::Point window_dip) override;
     bool PrefersDragOverPan()const noexcept override{return scrollbar_drag_||moving_.has_value()||page_drag_.active||tool_!=Tool::Select||view_==View::Pages||zoom_box_;}
 private:
     friend struct CanvasTestAccess;
-    struct Layout {lumen::Rect rect;float scale{};std::wstring label;int row{-1};};
+    struct Layout {lg::Rect rect;float scale{};std::wstring label;int row{-1};};
     struct Tile {TileRequest request;Bitmap pixels;Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;bool provisional{};};
     struct Cover {Bitmap pixels;Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;};
     std::map<int,Cover> placeholders_;
@@ -251,31 +253,31 @@ private:
     int Hidden(int page)const;
     float TileScale(int page)const;
     void BeginGhost(int page,const Annotation&);
-    void DrawGhost(lumen::Painter&,int page)const;
-    int Hit(lumen::Point)const;
-    Point PagePoint(int,lumen::Point)const;
+    void DrawGhost(lg::Painter&,int page)const;
+    int Hit(lg::Point)const;
+    Point PagePoint(int,lg::Point)const;
     int Rot()const{return view_==View::Reading?rotation_:0;}
     float DisplayWidth(const PageInfo& p)const{return Rot()%180?p.height:p.width;}
     float DisplayHeight(const PageInfo& p)const{return Rot()%180?p.width:p.height;}
-    lumen::Point Local(int page,Point p)const;   // 页面坐标 → 页面显示框内的偏移（含旋转）
+    lg::Point Local(int page,Point p)const;   // 页面坐标 → 页面显示框内的偏移（含旋转）
     int PageHandle(int screenHandle)const;       // 屏幕上的控制点序号 → 页面坐标系中的序号
-    lumen::Rect ScreenRect(int,Rect)const;
+    lg::Rect ScreenRect(int,Rect)const;
     void Scroll(float,bool smooth=true);
     void UpdateViewport();
-    lumen::Rect ScrollThumb()const;
-    int HandleAt(const Annotation&,lumen::Point)const;
+    lg::Rect ScrollThumb()const;
+    int HandleAt(const Annotation&,lg::Point)const;
     void PlaceEditor();
-    void DrawSelection(lumen::Painter&,const Annotation&,bool hover=false)const;
-    void DrawVector(lumen::Painter&,int,const Annotation&)const;
-    void PrepareTextLayers(lumen::Painter&);
-    void DrawTextLayer(lumen::Painter&,int);
+    void DrawSelection(lg::Painter&,const Annotation&,bool hover=false)const;
+    void DrawVector(lg::Painter&,int,const Annotation&)const;
+    void PrepareTextLayers(lg::Painter&);
+    void DrawTextLayer(lg::Painter&,int);
     void ZoomTo(float actual);
     void RequestHighlight();
     const Link* LinkAt(int page,Point p)const;
     const FormField* FieldAt(int page,Point p)const;
     void ApplyView(const ViewState& state);
     // —— 翻页模式 / 演示模式 ——
-    bool paged_{},presenting_{};
+    bool paged_{},presenting_{},dark_{true};
     unsigned long long flip_tick_{};
     bool PagedActive()const noexcept{return (paged_||presenting_)&&view_==View::Reading&&!layout_.empty();}
     void RowRange(int row,float& lo,float& hi)const;   // 当前一屏（行）允许的滚动范围
@@ -284,39 +286,39 @@ private:
     float PadTop()const noexcept{return presenting_?absolute_.h:16.0f;}
     float RowGap()const noexcept{return presenting_?absolute_.h:24.0f;}
     // —— 文字选择：跨页、双击 / 三击吸附 ——
-    int PageNear(lumen::Point local)const;
+    int PageNear(lg::Point local)const;
     void UpdateSpans();
     void RequestSpans();
-    void ExtendSelection(lumen::Point local);
+    void ExtendSelection(lg::Point local);
     void SnapSelect(int page,Point p,int unit);
     std::set<int> span_requested_;
-    lumen::Point select_mouse_{};
+    lg::Point select_mouse_{};
     unsigned long long double_tick_{},triple_tick_{};
-    lumen::Point double_local_{};
+    lg::Point double_local_{};
     // —— 网格（页面视图 / 侧栏缩略图）拖动重排 ——
     // 拖起的页面浮起跟手；其余页面按预览顺序平滑让位；松手后浮起的页面飞入空位。
     // 所有位移、浮起、悬停与滚动使用同一条缓动（kMotion），动效一致。
-    struct PageDrag {bool active{};std::vector<int> group;int grabbed{-1};int insert{};lumen::Point grab{},mouse{};};
+    struct PageDrag {bool active{};std::vector<int> group;int grabbed{-1};int insert{};lg::Point grab{},mouse{};};
     bool Grid()const noexcept{return view_!=View::Reading;}
-    lumen::Rect PageRect(int page)const;
+    lg::Rect PageRect(int page)const;
     bool InDragGroup(int page)const;
     bool Lifted(int page)const;
     std::vector<int> DragOrder(int insert)const;
-    int DropIndex(lumen::Point content)const;
+    int DropIndex(lg::Point content)const;
     void BeginPageDrag();
     void UpdatePageDrag();
     void EndPageDrag(bool commit);
-    void DrawPageTiles(lumen::Painter&,int page,bool& loading);
-    void DrawGridChrome(lumen::Painter&,int page,const lumen::Rect& r,bool lifted)const;
+    void DrawPageTiles(lg::Painter&,int page,bool& loading);
+    void DrawGridChrome(lg::Painter&,int page,const lg::Rect& r,bool lifted)const;
     PageDrag page_drag_;
     // —— 拖入文件的插入定位 ——
     bool CanInsertFiles()const noexcept{return files_insert&&view_!=View::Thumbnails&&!presenting_&&!pages_.empty()&&layout_.size()==pages_.size();}
-    bool CursorLocal(lumen::Point& local)const;
+    bool CursorLocal(lg::Point& local)const;
     void UpdateFileDrag();
-    void DrawFileInsert(lumen::Painter&)const;
-    bool file_drag_{};int file_insert_{-1};lumen::Rect file_line_{};
+    void DrawFileInsert(lg::Painter&)const;
+    bool file_drag_{};int file_insert_{-1};lg::Rect file_line_{};
     std::vector<int> order_;            // 显示顺序（拖动中为预览顺序）；空 = 原顺序
-    std::vector<lumen::Rect> shown_;    // 网格中每页的当前显示位置（内容坐标），缓动逼近 layout_
+    std::vector<lg::Rect> shown_;    // 网格中每页的当前显示位置（内容坐标），缓动逼近 layout_
     std::vector<float> hover_mix_;      // 悬停描边淡入淡出
     std::vector<int> lifted_;           // 浮起层：拖动中与落下飞入过程中的页面
     float lift_{};
@@ -343,7 +345,7 @@ private:
     PageTone tone_{PageTone::Normal};
     bool spread_{},spread_cover_{true};
 
-    struct TextVisual { Annotation annotation; lumen::TextLayout layout; Rect display; };
+    struct TextVisual { Annotation annotation; lg::TextLayout layout; Rect display; };
     struct TextPage { uint64_t generation{}; std::vector<TextVisual> items; };
     std::map<int,TextPage> text_pages_;
     Fit fit_{Fit::Page};
@@ -352,8 +354,8 @@ private:
     int hover_page_{-1};
     std::vector<SearchHit> search_hits_;
     int search_current_{-1};
-    void DrawPageFrame(lumen::Painter&,const lumen::Rect&,int page)const;
-    void DrawLoading(lumen::Painter&,const lumen::Rect&)const;
+    void DrawPageFrame(lg::Painter&,const lg::Rect&,int page)const;
+    void DrawLoading(lg::Painter&,const lg::Rect&)const;
     std::optional<Annotation> draft_;
     int draft_page_{-1};
     View view_;
@@ -372,17 +374,23 @@ private:
     bool editable_{true},dragging_{},resizing_{};
     // 框选放大 / 放大镜
     struct ZoomBack_ {ViewState view;float horizontal{};};
-    bool zoom_box_{};std::optional<lumen::Rect> zoom_drag_;lumen::Point zoom_origin_{};std::vector<ZoomBack_> zoom_back_;
-    bool lens_on_{},lens_inside_{};lumen::Point lens_point_{};float lens_factor_{2.5f};
+    bool zoom_box_{};std::optional<lg::Rect> zoom_drag_;lg::Point zoom_origin_{};std::vector<ZoomBack_> zoom_back_;
+    bool lens_on_{},lens_inside_{};lg::Point lens_point_{};float lens_factor_{2.5f};
     std::optional<Tile> lens_tile_;std::optional<TileRequest> lens_pending_;
-    lumen::Rect LensRect()const{return {lens_point_.x-150,lens_point_.y-100,300,200};}
+    lg::Rect LensRect()const{return {lens_point_.x-150,lens_point_.y-100,300,200};}
+    // 液态玻璃放大镜：一颗清透的胶囊透镜，以弹簧追指针（快移时顺速度方向拉长、落定回弹），
+    // 出现时从小水滴鼓起；倍率是挂在透镜下沿、与它融在一起的一粒玻璃小珠（改倍率时鼓一下）。
+    lg::Point lens_pos_{},lens_vel_{};float lens_pop_{},lens_pop_v_{},chip_pulse_{},chip_pulse_v_{};
+    bool AnimateLens(float dt);
     void RequestLens();
     void DropLens();
-    void DrawLens(lumen::Painter& p);
+    void DrawLens(lg::Painter& p);
+    void DrawLensFallback(lg::Painter& p,const lg::Rect& glass,lg::Point origin);
     int speech_page_{-1};std::vector<Rect> speech_boxes_;
     int rotation_{};bool unrotated_{};   // unrotated_：绘制页面内容时已压入旋转变换，映射按未旋转几何
     bool hand_tool_{},space_held_{},panning_{};
-    lumen::Point pan_origin_{};
+    bool right_nav_{},right_pan_{},right_used_{};   // right_used_：本次右键按下期间拖动或缩放过，抬起不弹菜单
+    lg::Point pan_origin_{};
     float pan_scroll_{},pan_horizontal_{};
     bool HandActive()const;
     // 横向可滚动范围只看当前屏幕上的页面：窄页在屏时不能被拖进两侧空白。
@@ -392,7 +400,7 @@ private:
     int anchor_page_{-1},down_page_{-1},resize_handle_{-1},hover_annotation_{-1};
     bool scrollbar_drag_{},scrollbar_hover_{};
     float scroll_grab_{};
-    lumen::Point down_local_{};
+    lg::Point down_local_{};
     Point down_point_{},last_point_{};
     std::optional<Annotation> moving_;
     std::optional<Ghost> ghost_;

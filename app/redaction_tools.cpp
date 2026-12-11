@@ -3,14 +3,14 @@
 #include "application.h"
 #include "ui.h"
 #include "recent_files.h"
-#include <lumen/Dialog.h>
-#include <lumen/Menu.h>
+#include "dialog_spec.h"
+#include "menu_spec.h"
 #include <algorithm>
 #include <chrono>
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 namespace {
 Rect QuadBox(const Quad& q){
     const float x0=std::min({q.ul.x,q.ur.x,q.ll.x,q.lr.x}),x1=std::max({q.ul.x,q.ur.x,q.ll.x,q.lr.x});
@@ -46,7 +46,7 @@ void Application::RedactionStatus(std::wstring lead){
 void Application::ExitRedaction(bool discard){
     if(!redacting_&&redactMarks_.empty())return;
     if(!discard&&!redactMarks_.empty()){
-        window_.Confirm(L"退出涂黑模式？",std::to_wstring(redactMarks_.size())+L" 处标记还没有应用，退出后将丢弃（文档本身没有任何改动）。",
+        Confirm(L"退出涂黑模式？",std::to_wstring(redactMarks_.size())+L" 处标记还没有应用，退出后将丢弃（文档本身没有任何改动）。",
             [this](bool yes){if(yes)ExitRedaction(true);},L"丢弃并退出",L"继续标记");
         return;
     }
@@ -101,9 +101,9 @@ void Application::CheckRedactionMarks(){
 }
 
 void Application::ShowRedactionDialog(){
-    if(!loaded_||busy_||window_.DialogActive())return;
+    if(!loaded_||busy_||DialogActive())return;
     if(redactMarks_.empty()){status_->Text(L"还没有涂黑标记：在页面上拖动框选要删除的内容");return;}
-    struct Controls{CheckBox* images{};CheckBox* lineArt{};CheckBox* metadata{};};
+    struct Controls{ui::Check* images{};ui::Check* lineArt{};ui::Check* metadata{};};
     auto c=std::make_shared<Controls>();
     std::vector<int> pages;for(const auto& m:redactMarks_)pages.push_back(m.page);
     std::sort(pages.begin(),pages.end());pages.erase(std::unique(pages.begin(),pages.end()),pages.end());
@@ -112,9 +112,9 @@ void Application::ShowRedactionDialog(){
         L"与涂黑区重叠的批注会被删除，重叠的表单字段会被清空。\n结果另存为新文件，当前文档和原文件都不会改动；涂黑后的内容无法从副本中恢复。";
     dialog.size=DialogSize::Standard;
     dialog.content=[c](Panel& panel){
-        c->images=&panel.Add<CheckBox>(L"与涂黑区相交的图片整张删除（默认只涂黑被覆盖的像素）").Checked(false);
-        c->lineArt=&panel.Add<CheckBox>(L"删除被涂黑区完全覆盖的线条与形状").Checked(true);
-        c->metadata=&panel.Add<CheckBox>(L"同时清除文档属性（标题、作者、主题、关键词）").Checked(true);
+        c->images=&panel.Add<ui::Check>(L"与涂黑区相交的图片整张删除（默认只涂黑被覆盖的像素）").Checked(false);
+        c->lineArt=&panel.Add<ui::Check>(L"删除被涂黑区完全覆盖的线条与形状").Checked(true);
+        c->metadata=&panel.Add<ui::Check>(L"同时清除文档属性（标题、作者、主题、关键词）").Checked(true);
     };
     dialog.primary={L"选择保存位置…",{}};dialog.close={L"取消",{}};
     dialog.on_result=[this,c](DialogResult result){
@@ -125,11 +125,11 @@ void Application::ShowRedactionDialog(){
             auto stem=source_.empty()?std::wstring(L"文档"):source_.stem().wstring();
             const auto dest=Destination(stem+L"-已涂黑.pdf");
             if(dest.empty())return;
-            if(!source_.empty()&&RecentFiles::SamePath(dest,source_)){window_.Alert(L"不能覆盖原文件",L"涂黑结果必须另存为新文件，请换一个文件名。");return;}
+            if(!source_.empty()&&RecentFiles::SamePath(dest,source_)){Alert(L"不能覆盖原文件",L"涂黑结果必须另存为新文件，请换一个文件名。");return;}
             ExportRedaction(dest,options);
         });
     };
-    window_.ShowDialog(std::move(dialog));
+    ShowDialog(std::move(dialog));
 }
 void Application::ExportRedaction(const fs::path& dest,RedactionOptions options,std::function<void()> after){
     if(!loaded_||busy_||redactMarks_.empty())return;
@@ -144,10 +144,10 @@ void Application::ExportRedaction(const fs::path& dest,RedactionOptions options,
             if(result->fieldsCleared)detail+=L"，清空表单字段 "+std::to_wstring(result->fieldsCleared)+L" 个";
             status_->Text(detail);
             if(after){after();return;}
-            window_.Confirm(L"涂黑副本已保存",detail+L"。\n已重新打开副本校验：涂黑区域内没有残留可提取的文字。现在打开副本查看吗？",
+            Confirm(L"涂黑副本已保存",detail+L"。\n已重新打开副本校验：涂黑区域内没有残留可提取的文字。现在打开副本查看吗？",
                 [this,dest](bool yes){if(yes)OpenFiles({dest});},L"打开副本",L"稍后");
         },{},[this](std::wstring error){
-            window_.Alert(L"涂黑失败",L"没有生成输出文件，当前文档与原文件均未改动。\n"+error);
+            Alert(L"涂黑失败",L"没有生成输出文件，当前文档与原文件均未改动。\n"+error);
         });
 }
 
@@ -178,12 +178,12 @@ void Application::RedactionSmoke(const fs::path& output,int step){
         canvas_->redact_remove(2);
         if(redactMarks_.size()!=2){fail(L"删除标记");return;}
         ShowRedactionDialog();
-        if(!window_.DialogActive()){fail(L"应用对话框未打开");return;}
-        window_.CloseDialog();
+        if(!DialogActive()){fail(L"应用对话框未打开");return;}
+        CloseDialog();
         return next(.8f);
     }
     case 2:
-        if(window_.DialogActive()){fail(L"对话框未关闭");return;}
+        if(DialogActive()){fail(L"对话框未关闭");return;}
         ExportRedaction(output,{},[this,later]{later(.5f,[this]{closing_=true;window_.Close();});});
         return;
     default:return;

@@ -3,6 +3,7 @@
 #include <commdlg.h>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <winspool.h>
 #pragma comment(lib,"winspool.lib")
@@ -80,6 +81,29 @@ HGLOBAL MakeDevMode(const std::wstring& printer,bool landscape){
     }
     ClosePrinter(handle);return memory;
 }
+// 已保存的完整 DEVMODE（首选项对话框返回）→ 可移动全局内存，并按需改写方向。无效时返回 nullptr。
+bool ValidDevMode(const std::vector<unsigned char>& bytes){
+    if(bytes.size()<offsetof(DEVMODEW,dmFields)+sizeof(DWORD))return false;
+    const auto* mode=reinterpret_cast<const DEVMODEW*>(bytes.data());
+    return mode->dmSize>=offsetof(DEVMODEW,dmFields)+sizeof(DWORD)&&static_cast<size_t>(mode->dmSize)+mode->dmDriverExtra<=bytes.size();
+}
+HGLOBAL CopyDevMode(const std::vector<unsigned char>& bytes,int orientation){
+    if(!ValidDevMode(bytes))return nullptr;
+    HGLOBAL memory=GlobalAlloc(GMEM_MOVEABLE|GMEM_ZEROINIT,bytes.size());if(!memory)return nullptr;
+    auto* mode=static_cast<DEVMODEW*>(GlobalLock(memory));if(!mode){GlobalFree(memory);return nullptr;}
+    memcpy(mode,bytes.data(),bytes.size());
+    if(orientation&&mode->dmSize>=offsetof(DEVMODEW,dmOrientation)+sizeof(short)){
+        mode->dmFields|=DM_ORIENTATION;mode->dmOrientation=static_cast<short>(orientation==2?DMORIENT_LANDSCAPE:DMORIENT_PORTRAIT);
+    }
+    GlobalUnlock(memory);return memory;
+}
+std::vector<unsigned char> DevModeBytes(HGLOBAL memory){
+    std::vector<unsigned char> bytes;if(!memory)return bytes;
+    const auto* mode=static_cast<const DEVMODEW*>(GlobalLock(memory));if(!mode)return bytes;
+    const size_t size=std::min<size_t>(GlobalSize(memory),static_cast<size_t>(mode->dmSize)+mode->dmDriverExtra);
+    bytes.assign(reinterpret_cast<const unsigned char*>(mode),reinterpret_cast<const unsigned char*>(mode)+size);
+    GlobalUnlock(memory);if(!ValidDevMode(bytes))bytes.clear();return bytes;
+}
 HGLOBAL MakeDevNames(const std::wstring& printer){
     if(printer.empty())return nullptr;
     const std::wstring driver=L"winspool";
@@ -102,12 +126,14 @@ HDC CreatePrinterDC(const std::wstring& printer,bool landscape){
     if(memory){GlobalUnlock(memory);GlobalFree(memory);}
     return dc;
 }
-PaperInfo QueryPaper(const std::wstring& requested){
+PaperInfo QueryPaper(const std::wstring& requested,const std::vector<unsigned char>& devMode){
     PaperInfo paper;
     const std::wstring printer=requested.empty()?DefaultPrinterName():requested;
     if(printer.empty())return paper;
     paper.printer=printer;
-    HGLOBAL memory=MakeDevMode(printer,false);
+    // 有首选项时按它的纸张查询（方向改为纵向，结果统一为纵向纸张，预览再按版面旋转）。
+    HGLOBAL memory=!devMode.empty()?CopyDevMode(devMode,1):nullptr;
+    if(!memory)memory=MakeDevMode(printer,false);
     const DEVMODEW* mode=memory?static_cast<const DEVMODEW*>(GlobalLock(memory)):nullptr;
     if(HDC ic=CreateICW(L"WINSPOOL",printer.c_str(),nullptr,mode)){
         const int dpiX=GetDeviceCaps(ic,LOGPIXELSX),dpiY=GetDeviceCaps(ic,LOGPIXELSY);
@@ -230,9 +256,11 @@ HDC ChoosePrinter(HWND owner,int pageCount,int currentPage,PrintSettings& settin
         for(size_t i=0;i<runs.size();++i)ranges[i]={static_cast<DWORD>(runs[i].first),static_cast<DWORD>(runs[i].second)};
         dialog.nPageRanges=static_cast<DWORD>(runs.size());dialog.Flags|=PD_PAGENUMS;
     }
-    // 预置纸张方向：默认打印机的 DEVMODE。
-    const std::wstring printer=DefaultPrinterName();
-    dialog.hDevMode=MakeDevMode(printer,landscape);if(dialog.hDevMode)dialog.hDevNames=MakeDevNames(printer);
+    // 预置打印机与 DEVMODE：优先用预览里设置过的首选项（纸盒、双面、质量等原样带入），否则用默认打印机；方向按预览。
+    const std::wstring printer=settings.printer.empty()?DefaultPrinterName():settings.printer;
+    dialog.hDevMode=!settings.devMode.empty()?CopyDevMode(settings.devMode,landscape?2:1):nullptr;
+    if(!dialog.hDevMode)dialog.hDevMode=MakeDevMode(printer,landscape);
+    if(dialog.hDevMode)dialog.hDevNames=MakeDevNames(printer);
     dialog.nCopies=1;dialog.nStartPage=START_PAGE_GENERAL;
     const HRESULT hr=PrintDlgExW(&dialog);
     auto release=[&]{if(dialog.hDevMode)GlobalFree(dialog.hDevMode);if(dialog.hDevNames)GlobalFree(dialog.hDevNames);};
@@ -246,10 +274,46 @@ HDC ChoosePrinter(HWND owner,int pageCount,int currentPage,PrintSettings& settin
             for(int p=std::max(1,from);p<=std::min(pageCount,to);++p)settings.pages.push_back(p-1);
         }
     }else for(int p=0;p<pageCount;++p)settings.pages.push_back(p);
+    // 系统对话框的最终选择优先：记下所选打印机与 DEVMODE，下次预览 / 打印沿用。
+    if(auto bytes=DevModeBytes(dialog.hDevMode);!bytes.empty()){
+        std::wstring chosen;
+        if(dialog.hDevNames)if(const auto* names=static_cast<const DEVNAMES*>(GlobalLock(dialog.hDevNames))){chosen=reinterpret_cast<const wchar_t*>(names)+names->wDeviceOffset;GlobalUnlock(dialog.hDevNames);}
+        if(!chosen.empty()){settings.printer=std::move(chosen);settings.devMode=std::move(bytes);}
+    }
     release();
     if(!dialog.hDC){error=L"打印机没有返回可用的设备。";return nullptr;}
     if(settings.pages.empty()){DeleteDC(dialog.hDC);error=L"所选页码范围内没有页面。";return nullptr;}
     return dialog.hDC;
+}
+bool EditPrinterPreferences(HWND owner,const std::wstring& printer,std::vector<unsigned char>& devMode,bool landscape){
+    if(printer.empty())return false;
+    std::wstring name=printer;HANDLE handle{};
+    if(!OpenPrinterW(name.data(),&handle,nullptr))return false;
+    bool ok=false;
+    const LONG size=DocumentPropertiesW(owner,handle,name.data(),nullptr,nullptr,0);
+    if(size>0){
+        // 输入：已有首选项（同一台打印机）或驱动默认值；方向按当前预览，用户可在驱动对话框里再改。
+        std::vector<unsigned char> in(static_cast<size_t>(size)),out(static_cast<size_t>(size));
+        auto* input=reinterpret_cast<DEVMODEW*>(in.data());
+        bool haveInput=false;
+        if(ValidDevMode(devMode)&&devMode.size()<=in.size()){memcpy(in.data(),devMode.data(),devMode.size());haveInput=true;}
+        if(!haveInput)haveInput=DocumentPropertiesW(owner,handle,name.data(),input,nullptr,DM_OUT_BUFFER)==IDOK;
+        if(haveInput){
+            input->dmFields|=DM_ORIENTATION;input->dmOrientation=static_cast<short>(landscape?DMORIENT_LANDSCAPE:DMORIENT_PORTRAIT);
+            const LONG result=DocumentPropertiesW(owner,handle,name.data(),reinterpret_cast<DEVMODEW*>(out.data()),input,DM_IN_BUFFER|DM_IN_PROMPT|DM_OUT_BUFFER);
+            if(result==IDOK&&ValidDevMode(out)){
+                const auto* mode=reinterpret_cast<const DEVMODEW*>(out.data());
+                out.resize(static_cast<size_t>(mode->dmSize)+mode->dmDriverExtra);devMode=std::move(out);ok=true;
+            }
+        }
+    }
+    ClosePrinter(handle);return ok;
+}
+int DevModeOrientation(const std::vector<unsigned char>& devMode){
+    if(!ValidDevMode(devMode))return 0;
+    const auto* mode=reinterpret_cast<const DEVMODEW*>(devMode.data());
+    if(mode->dmSize<offsetof(DEVMODEW,dmOrientation)+sizeof(short)||!(mode->dmFields&DM_ORIENTATION))return 0;
+    return mode->dmOrientation==DMORIENT_LANDSCAPE?2:mode->dmOrientation==DMORIENT_PORTRAIT?1:0;
 }
 bool BeginPrintJob(HDC dc,std::wstring_view title,const fs::path& output){
     const std::wstring name(title.empty()?L"LumenPDF":title);

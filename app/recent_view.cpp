@@ -1,20 +1,23 @@
 #include "recent_view.h"
 #include "ui.h"
-#include <lumen/Animate.h>
-#include <lumen/Menu.h>
-#include <lumen/Window.h>
+#include <lg/Kit.h>
+#include "menu_spec.h"
+#include <lg/Window.h>
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
 #include <cwctype>
 namespace lpdf {
 namespace {
-using lumen::Color;using lumen::TextRole;using lumen::Align;
+using lg::Color;using lg::TextRole;using lg::Align;
 Color C(unsigned rgb,float alpha=1){return Color::Hex(rgb,alpha);}
+// 外壳明暗下的墨色：文字 / 线 / 浅底都从页面前景色按透明度取，浅色与深色主题共用一套写法。
+Color Ink(const lg::Control& owner,const lg::Theme& theme,float alpha){auto c=lg::PageOf(owner,theme).foreground;c.a=alpha;return c;}
+bool DarkShell(const lg::Control& owner,const lg::Theme& theme){return lg::PageOf(owner,theme).dark;}
 constexpr float kRow=58,kRowGap=2,kHeader=34,kCardH=228,kCardGap=16,kCardMin=190,kThumbH=150,kBar=10;
 std::wstring Lower(std::wstring s){for(auto& c:s)c=static_cast<wchar_t>(std::towlower(c));return s;}
 // 超宽文本截断：middle=true 保留首尾（路径），否则保留开头（文件名）。二分查找，测量次数 O(log n)。
-std::wstring Elide(lumen::Painter& p,const std::wstring& text,TextRole role,float width,bool middle){
+std::wstring Elide(lg::Painter& p,const std::wstring& text,TextRole role,float width,bool middle){
     if(width<=8||text.empty())return {};
     if(p.MeasureText(text,role).w<=width)return text;
     auto make=[&](size_t keep){
@@ -62,8 +65,8 @@ void RecentView::AcceptInfo(const fs::path& path,int64_t opened,RecentInfo info)
         Invalidate();return;
     }
 }
-lumen::Size RecentView::Measure(lumen::Size a,const lumen::Theme&){return {std::max(320.0f,a.w),std::max(200.0f,a.h)};}
-void RecentView::Arrange(const lumen::Rect& r){Control::Arrange(r);Layout();}
+lg::Size RecentView::Measure(lg::Size a,const lg::Theme&){return {std::max(320.0f,a.w),std::max(200.0f,a.h)};}
+void RecentView::Arrange(const lg::Rect& r){Control::Arrange(r);Layout();}
 void RecentView::Layout(){
     cards_.clear();rows_.clear();headers_.clear();
     const float width=std::max(0.0f,absolute_.w-kBar);float y=0;now_=UnixNow();
@@ -97,17 +100,17 @@ void RecentView::Layout(){
     const float limit=std::max(0.0f,content_-absolute_.h);
     scroll_=std::clamp(scroll_,0.0f,limit);target_=std::clamp(target_,0.0f,limit);
 }
-lumen::Rect RecentView::ActionRect(const lumen::Rect& row,int index)const{
+lg::Rect RecentView::ActionRect(const lg::Rect& row,int index)const{
     return {row.x+row.w-10-(3-index)*34.0f,row.y+(row.h-30)/2,30,30};
 }
-RecentView::Hit RecentView::HitTest(lumen::Point local)const{
+RecentView::Hit RecentView::HitTest(lg::Point local)const{
     if(rows_.empty()&&cards_.empty()){
-        const lumen::Rect button{absolute_.w*.5f-70,emptyButtonY_,140,36};
+        const lg::Rect button{absolute_.w*.5f-70,emptyButtonY_,140,36};
         if(filter_.empty()&&button.Contains(local))return {Part::Empty,-1};
         return {};
     }
     if(local.x<0||local.y<0||local.x>absolute_.w||local.y>absolute_.h)return {};
-    const lumen::Point p{local.x,local.y+scroll_};
+    const lg::Point p{local.x,local.y+scroll_};
     for(const auto& c:cards_)if(c.rect.Contains(p))return {Part::Card,c.item};
     for(const auto& r:rows_)if(r.rect.Contains(p)){
         for(int i=0;i<3;++i)if(ActionRect(r.rect,i).Contains(p))return {i==0?Part::Pin:i==1?Part::Reveal:Part::Remove,r.item};
@@ -115,7 +118,7 @@ RecentView::Hit RecentView::HitTest(lumen::Point local)const{
     }
     return {};
 }
-void RecentView::Prepare(lumen::Painter& p){
+void RecentView::Prepare(lg::Painter& p){
     if(device_!=p.DeviceIdentity()){for(auto& item:items_)item.bitmap.Reset();device_=p.DeviceIdentity();}
     for(auto& item:items_){
         const auto& t=item.info.thumb;
@@ -123,11 +126,11 @@ void RecentView::Prepare(lumen::Painter& p){
             item.bitmap.Attach(p.CreateBitmapBgra(static_cast<uint32_t>(t.width),static_cast<uint32_t>(t.height),t.bgra.data(),static_cast<uint32_t>(t.stride)));
     }
 }
-const std::wstring& RecentView::ShortFolder(lumen::Painter& p,const Item& item,float width)const{
+const std::wstring& RecentView::ShortFolder(lg::Painter& p,const Item& item,float width)const{
     if(std::abs(item.shortWidth-width)>.5f){item.shortFolder=Elide(p,item.folder,TextRole::Caption,width,true);item.shortWidth=width;}
     return item.shortFolder;
 }
-void RecentView::Draw(lumen::Painter& p,const lumen::Theme& theme){
+void RecentView::Draw(lg::Painter& p,const lg::Theme& theme){
     now_=UnixNow();
     p.PushClip(absolute_);
     if(rows_.empty()&&cards_.empty()){DrawEmpty(p,theme);p.PopClip();return;}
@@ -136,88 +139,95 @@ void RecentView::Draw(lumen::Painter& p,const lumen::Theme& theme){
     for(const auto& h:headers_){
         if(h.y+kHeader<top||h.y>bottom)continue;
         const auto r=Screen({0,h.y,absolute_.w-kBar,kHeader-8});
-        p.DrawText(h.text,{r.x+2,r.y,r.w,r.h},TextRole::CaptionStrong,C(0x9a9a9a));
+        p.DrawText(h.text,{r.x+2,r.y,r.w,r.h},TextRole::CaptionStrong,Ink(*this,theme,.55f));
         const float tw=p.MeasureText(h.text,TextRole::CaptionStrong).w;
         const float ly=r.y+r.h*.5f+.5f;
-        if(r.x+tw+14<r.Right())p.DrawLine({r.x+tw+14,ly},{r.Right(),ly},C(0xffffff,.07f),1);
+        if(r.x+tw+14<r.Right())p.DrawLine({r.x+tw+14,ly},{r.Right(),ly},Ink(*this,theme,.08f),1);
     }
     for(const auto& c:cards_)if(c.rect.Bottom()>=top&&c.rect.y<=bottom){want(items_[c.item]);DrawCard(p,theme,c);}
     for(const auto& r:rows_)if(r.rect.Bottom()>=top&&r.rect.y<=bottom){want(items_[r.item]);DrawRow(p,theme,r);}
     if(content_>absolute_.h){
         const float track=absolute_.h-8,h=std::max(28.0f,track*absolute_.h/content_);
         const float y=absolute_.y+4+(track-h)*scroll_/std::max(1.0f,content_-absolute_.h);
-        p.FillRoundedRect({absolute_.Right()-5,y,3,h},1.5f,C(0xffffff,.22f));
+        p.FillRoundedRect({absolute_.Right()-6,y,4,h},2,Ink(*this,theme,.22f));
     }
     p.PopClip();
 }
-void RecentView::DrawCard(lumen::Painter& p,const lumen::Theme& theme,const Slot& slot)const{
+void RecentView::DrawCard(lg::Painter& p,const lg::Theme& theme,const Slot& slot)const{
     const auto& item=items_[slot.item];const auto r=Screen(slot.rect);
     const bool hot=hover_.item==slot.item&&hover_.part==Part::Card,down=hot&&pressed_.part==Part::Card&&pressed_.item==slot.item;
-    if(hot)p.DrawGlow(r,12,C(0xffffff,.05f),.7f);
-    p.FillRoundedRect(r,12,C(down?0x1d1d1d:hot?0x1a1a1a:0x151515));
-    p.StrokeRoundedRect(r.Inset(.5f,.5f),12,C(hot?0x3c3c3c:0x262626),1);
-    const lumen::Rect well{r.x+12,r.y+12,r.w-24,kThumbH};
-    p.FillRoundedRect(well,8,C(0x0e0e0e));
+    // 每张卡是一块玻璃（折射背景）；悬停时玻璃更亮、按下时略压暗，缩略图放在玻璃里一块下凹的浅槽上。
+    const bool dark=DarkShell(*this,theme);
+    ui::PaintPanelGlass(p,*this,r,20,theme,dark?.55f:.72f);
+    if(hot)p.FillRoundedRect(r,20,dark?C(0xffffff,down?.03f:.07f):C(0xffffff,down?.10f:.32f));
+    const lg::Rect well{r.x+10,r.y+10,r.w-20,kThumbH};
+    p.FillRoundedRect(well,14,dark?C(0x000000,.24f):C(0x1b2140,.05f));
     const auto& info=item.info;
     if(item.bitmap&&info.thumb.width>0){
         const float sx=(well.w-24)/info.thumb.width,sy=(well.h-20)/info.thumb.height,s=std::min(sx,sy);
         const float w=info.thumb.width*s,h=info.thumb.height*s;
-        const lumen::Rect page{well.x+(well.w-w)*.5f,well.y+(well.h-h)*.5f,w,h};
-        p.DrawGlow(page,1,C(0xffffff,hot?.06f:.035f),.35f);
-        p.FillRect(page.Inset(-1,-1),C(0x000000,.6f));
+        const lg::Rect page{well.x+(well.w-w)*.5f,well.y+(well.h-h)*.5f,w,h};
+        p.FillRoundedRect({page.x+1,page.y+3,page.w,page.h},3,C(0x000000,dark?.45f:.12f));
         p.DrawBitmap(item.bitmap.Get(),page,true);
     }else{
-        const auto glyph=info.locked?std::wstring_view(lumen::icon::kLock):ui::FileGlyph(item.kind);
-        p.DrawIcon(glyph,well,30,C(info.state==RecentInfo::State::Unknown?0x3a3a3a:0x707070));
+        if(!info.locked&&item.kind==InputFileKind::Pdf&&!ui::PdfIconImage().Empty()){
+            const float s=std::min(64.0f,well.h-24);
+            ui::PdfIconImage().Draw(p,{std::round(well.x+(well.w-s)*.5f),std::round(well.y+(well.h-s)*.5f),s,s});
+        }else{
+            const auto glyph=info.locked?std::wstring_view(glyph::kLock):ui::FileGlyph(item.kind);
+            ui::DrawGlyph(p,glyph,well,32,Ink(*this,theme,info.state==RecentInfo::State::Unknown?.18f:.40f));
+        }
     }
     if(item.entry.pinned){
-        const lumen::Rect badge{well.Right()-30,well.y+6,24,24};
-        p.FillRoundedRect(badge,12,C(0x000000,.55f));p.DrawIcon(lumen::icon::kPin,badge,12,C(0xf0f0f0));
+        const lg::Rect badge{well.Right()-30,well.y+6,24,24};
+        p.FillRoundedRect(badge,12,dark?C(0x000000,.45f):C(0xffffff,.88f));ui::DrawGlyph(p,glyph::kPin,badge,14,Ink(*this,theme,.9f));
     }
     auto name=Elide(p,item.name,TextRole::BodyStrong,r.w-28,false);
-    p.DrawText(name,{r.x+14,well.Bottom()+10,r.w-28,22},TextRole::BodyStrong,theme.text);
+    p.DrawText(name,{r.x+14,well.Bottom()+10,r.w-28,22},TextRole::BodyStrong,Ink(*this,theme,.92f));
     std::wstring meta=RelativeTime(item.entry.opened,now_);
     if(info.pages>0)meta+=L"  ·  "+std::to_wstring(info.pages)+L" 页";
     else if(info.locked)meta+=L"  ·  受密码保护";
-    p.DrawText(Elide(p,meta,TextRole::Caption,r.w-28,false),{r.x+14,well.Bottom()+34,r.w-28,18},TextRole::Caption,C(0x8a8a8a));
+    p.DrawText(Elide(p,meta,TextRole::Caption,r.w-28,false),{r.x+14,well.Bottom()+34,r.w-28,18},TextRole::Caption,Ink(*this,theme,.55f));
 }
-void RecentView::DrawRow(lumen::Painter& p,const lumen::Theme& theme,const Slot& slot)const{
+void RecentView::DrawRow(lg::Painter& p,const lg::Theme& theme,const Slot& slot)const{
     const auto& item=items_[slot.item];const auto r=Screen(slot.rect);
     const bool hot=hover_.item==slot.item&&hover_.part!=Part::Card&&hover_.part!=Part::None;
     const bool down=pressed_.item==slot.item&&pressed_.part==Part::Row&&hot;
     const bool missing=item.info.state==RecentInfo::State::Missing;
     const int index=static_cast<int>(&slot-rows_.data());
-    if(hot||down)p.FillRoundedRect(r,8,C(0xffffff,down?.07f:.045f));
-    if(focused_&&index==selected_)p.StrokeRoundedRect(r.Inset(.5f,.5f),8,C(0xffffff,.45f),1);
-    const lumen::Rect tile{r.x+10,r.y+(r.h-38)/2,38,38};
+    // 行：悬停时凝出一条清透玻璃（浅色是白色磨砂、深色是一层薄亮），键盘选中加一圈细线。
+    const bool dark=DarkShell(*this,theme);
+    if(hot||down)ui::PaintPanelGlass(p,*this,r,16,theme,dark?(down?.40f:.50f):(down?.62f:.78f));
+    if(focused_&&index==selected_)p.StrokeRoundedRect(r.Inset(.5f,.5f),16,Ink(*this,theme,.35f),1);
+    const lg::Rect tile{r.x+10,r.y+(r.h-38)/2,38,38};
     if(missing){
         // 状态色只作附加提示：文字仍写明“文件已移动或删除”。
         p.FillRoundedRect(tile,9,theme.warning_subtle);
-        p.DrawIcon(lumen::icon::kWarning,tile,17,theme.warning);
+        ui::DrawGlyph(p,glyph::kWarning,tile,19,theme.warning);
     }else if(item.info.locked){
-        p.FillRoundedRect(tile,9,C(0x1c1c1c));p.StrokeRoundedRect(tile.Inset(.5f,.5f),9,C(0x2c2c2c),1);
-        p.DrawIcon(lumen::icon::kLock,tile,17,C(0xd8d8d8));
+        p.FillRoundedRect(tile,11,Ink(*this,theme,.07f));
+        ui::DrawGlyph(p,glyph::kLock,tile,19,Ink(*this,theme,.8f));
     }else ui::DrawFileIcon(p,item.kind,tile,38,17);
     // 右侧信息列：窄窗口时省略大小列；悬停时换成操作按钮。
     const bool wide=r.w>=620;
     const float metaW=wide?250.0f:130.0f;
     const float textX=tile.Right()+12,textW=std::max(40.0f,r.Right()-metaW-16-textX);
     auto name=Elide(p,item.name,TextRole::Body,textW-(item.entry.pinned?20:0),false);
-    p.DrawText(name,{textX,r.y+9,textW,22},TextRole::Body,missing?theme.text_disabled:theme.text);
+    p.DrawText(name,{textX,r.y+9,textW,22},TextRole::Body,Ink(*this,theme,missing?.38f:.92f));
     if(item.entry.pinned){
         const float nw=p.MeasureText(name,TextRole::Body).w;
-        p.DrawIcon(lumen::icon::kPin,{textX+nw+6,r.y+13,14,14},11,C(0xbdbdbd));
+        ui::DrawGlyph(p,glyph::kPin,{textX+nw+6,r.y+13,14,14},13,Ink(*this,theme,.6f));
     }
-    p.DrawText(missing?L"文件已移动或删除 · "+item.folder:ShortFolder(p,item,textW),{textX,r.y+31,textW,18},TextRole::Caption,C(missing?0x5c5c5c:0x808080));
+    p.DrawText(missing?L"文件已移动或删除 · "+item.folder:ShortFolder(p,item,textW),{textX,r.y+31,textW,18},TextRole::Caption,Ink(*this,theme,missing?.32f:.5f));
     if(hot){
-        const wchar_t* glyphs[]={lumen::icon::kPin,lumen::icon::kFolderOpen,lumen::icon::kClose};
+        const wchar_t* glyphs[]={glyph::kPin,glyph::kFolderOpen,glyph::kClose};
         const Part parts[]={Part::Pin,Part::Reveal,Part::Remove};
         for(int i=0;i<3;++i){
             const auto a=Screen(ActionRect(slot.rect,i));
             const bool over=hover_.part==parts[i];const bool disabled=missing&&i<2;
-            if(over&&!disabled)p.FillRoundedRect(a,7,C(0xffffff,pressed_.part==parts[i]?.14f:.09f));
+            if(over&&!disabled)p.FillRoundedRect(a,a.h*.5f,Ink(*this,theme,pressed_.part==parts[i]?.14f:.08f));
             const bool active=i==0&&item.entry.pinned;
-            p.DrawIcon(glyphs[i],a,14,C(disabled?0x444444:active?0xffffff:over?0xeeeeee:0x9a9a9a));
+            ui::DrawGlyph(p,glyphs[i],a,16,Ink(*this,theme,disabled?.2f:active?1.0f:over?.9f:.55f));
         }
         return;
     }
@@ -228,34 +238,37 @@ void RecentView::DrawRow(lumen::Painter& p,const lumen::Theme& theme,const Slot&
         if(item.info.pages>0)size=std::to_wstring(item.info.pages)+L" 页 · "+size;
     }
     if(wide){
-        p.DrawText(RelativeTime(item.entry.opened,now_),{right-250,r.y,120,r.h},TextRole::Caption,C(0x9a9a9a));
-        p.DrawText(size,{right-125,r.y,125,r.h},TextRole::Caption,C(0x7a7a7a),Align::Trailing);
-    }else p.DrawText(RelativeTime(item.entry.opened,now_),{right-130,r.y,130,r.h},TextRole::Caption,C(0x9a9a9a),Align::Trailing);
+        p.DrawText(RelativeTime(item.entry.opened,now_),{right-250,r.y,120,r.h},TextRole::Caption,Ink(*this,theme,.58f));
+        p.DrawText(size,{right-125,r.y,125,r.h},TextRole::Caption,Ink(*this,theme,.45f),Align::Trailing);
+    }else p.DrawText(RelativeTime(item.entry.opened,now_),{right-130,r.y,130,r.h},TextRole::Caption,Ink(*this,theme,.58f),Align::Trailing);
 }
-void RecentView::DrawEmpty(lumen::Painter& p,const lumen::Theme& theme)const{
+void RecentView::DrawEmpty(lg::Painter& p,const lg::Theme& theme)const{
     const bool filtered=!filter_.empty()&&!items_.empty();
     const float cx=absolute_.x+absolute_.w*.5f;
     const float y=absolute_.y+std::max(24.0f,absolute_.h*.5f-120);
-    const lumen::Rect circle{cx-38,y,76,76};
-    p.DrawGlow(circle,38,C(0xffffff,.035f),.8f);
-    p.FillRoundedRect(circle,38,C(0x161616));p.StrokeRoundedRect(circle.Inset(.5f,.5f),38,C(0x2e2e2e),1);
-    p.DrawIcon(filtered?lumen::icon::kSearch:lumen::icon::kClock,circle,28,C(0xd0d0d0));
+    const lg::Rect circle{cx-38,y,76,76};
+    // 空状态：一粒玻璃珠托着图标。
+    ui::PaintPanelGlass(p,*this,circle,38,theme);
+    ui::DrawGlyph(p,filtered?glyph::kSearch:glyph::kClock,circle,30,Ink(*this,theme,.8f));
     const float w=std::min(absolute_.w-32,420.0f);
-    p.DrawText(filtered?L"没有匹配的文件":L"还没有最近打开的文档",{cx-w*.5f,circle.Bottom()+22,w,26},TextRole::BodyStrong,theme.text,Align::Center);
-    p.DrawText(filtered?L"换个文件名或文件夹关键字试试":L"打开过的 PDF、Word、TXT 与图片会出现在这里",{cx-w*.5f,circle.Bottom()+50,w,20},TextRole::Caption,C(0x8a8a8a),Align::Center);
-    if(!filtered)p.DrawText(L"下次启动即可一键继续阅读",{cx-w*.5f,circle.Bottom()+70,w,20},TextRole::Caption,C(0x8a8a8a),Align::Center);
+    p.DrawText(filtered?L"没有匹配的文件":L"还没有最近打开的文档",{cx-w*.5f,circle.Bottom()+22,w,26},TextRole::BodyStrong,Ink(*this,theme,.92f),Align::Center);
+    p.DrawText(filtered?L"换个文件名或文件夹关键字试试":L"打开过的 PDF、Word、TXT 与图片会出现在这里",{cx-w*.5f,circle.Bottom()+50,w,20},TextRole::Caption,Ink(*this,theme,.55f),Align::Center);
+    if(!filtered)p.DrawText(L"下次启动即可一键继续阅读",{cx-w*.5f,circle.Bottom()+70,w,20},TextRole::Caption,Ink(*this,theme,.55f),Align::Center);
     const_cast<RecentView*>(this)->emptyButtonY_=circle.Bottom()+108-absolute_.y;
     if(filtered)return;
-    const lumen::Rect button{cx-70,absolute_.y+emptyButtonY_,140,36};
+    // 主操作：强调蓝的实色玻璃胶囊（与操作条“另存为”同一种）。
+    const lg::Rect button{cx-70,absolute_.y+emptyButtonY_,140,40};
     const bool hot=hover_.part==Part::Empty;
-    p.FillRoundedRect(button,7,hot?theme.accent_hover:theme.accent);
-    p.DrawIcon(lumen::icon::kFolderOpen,{button.x+16,button.y,18,button.h},14,theme.accent_text);
-    p.DrawText(L"打开文档",{button.x+38,button.y,button.w-50,button.h},TextRole::BodyStrong,theme.accent_text,Align::Center);
+    lg::DrawBoxShadow(p,button,20,6,16,C(ui::AccentRgb,hot?.35f:.22f));
+    p.FillRoundedRect(button,20,C(ui::AccentRgb,hot?1.0f:.92f));
+    p.FillRoundedRect({button.x+1,button.y+1,button.w-2,button.h*.5f},19,C(0xffffff,.16f));
+    ui::DrawGlyph(p,glyph::kFolderOpen,{button.x+18,button.y,18,button.h},16,C(0xffffff));
+    p.DrawText(L"打开文档",{button.x+40,button.y,button.w-54,button.h},TextRole::BodyStrong,C(0xffffff),Align::Center);
 }
 bool RecentView::OnAnimate(float dt){
     const bool base=Control::OnAnimate(dt);
     const float before=scroll_;
-    const bool moving=lumen::EaseTo(scroll_,target_,dt,18.0f,.1f);
+    const bool moving=lg::kit::EaseTo(scroll_,target_,dt,18.0f,.1f);
     if(before!=scroll_)Invalidate();
     return base||moving;
 }
@@ -289,16 +302,16 @@ bool RecentView::OnKey(uint32_t key){
     if(key==VK_DELETE){Activate(rows_[selected_].item,Part::Remove);return true;}
     return false;
 }
-void RecentView::OnMouseMove(lumen::Point local,uint32_t){
+void RecentView::OnMouseMove(lg::Point local,uint32_t){
     const auto hit=HitTest(local);
     if(hit.part!=hover_.part||hit.item!=hover_.item){hover_=hit;Invalidate();}
 }
-void RecentView::OnMouseDown(lumen::Point local,uint32_t buttons){
+void RecentView::OnMouseDown(lg::Point local,uint32_t buttons){
     if(!(buttons&1))return;Focus();pressed_=HitTest(local);
     for(int i=0;i<static_cast<int>(rows_.size());++i)if(rows_[i].item==pressed_.item&&pressed_.part!=Part::Card){selected_=i;break;}
     Invalidate();
 }
-void RecentView::OnMouseUp(lumen::Point local,uint32_t){
+void RecentView::OnMouseUp(lg::Point local,uint32_t){
     const auto hit=HitTest(local);const auto was=pressed_;pressed_={};Invalidate();
     if(hit.part!=Part::None&&hit.part==was.part&&hit.item==was.item)Activate(hit.item,hit.part);
 }
@@ -318,24 +331,24 @@ void RecentView::Activate(int index,Part part){
         default:break;
     }
 }
-bool RecentView::ShowContextMenu(lumen::Point window_dip){
+bool RecentView::ShowContextMenu(lg::Point window_dip){
     auto* window=WindowOf();if(!window)return false;
     const auto hit=HitTest({window_dip.x-absolute_.x,window_dip.y-absolute_.y});
     if(hit.item<0||hit.item>=static_cast<int>(items_.size()))return false;
     const auto path=items_[hit.item].entry.path;const bool pinned=items_[hit.item].entry.pinned;
     const bool missing=items_[hit.item].info.state==RecentInfo::State::Missing;
-    lumen::Menu menu;
-    menu.AddItem(L"打开",[this,path]{if(open)open(path);}).Glyph(lumen::icon::kOpenFile).Shortcut(L"Enter").Disabled(missing);
-    menu.AddItem(pinned?L"取消固定":L"固定到顶部",[this,path,pinned]{if(pin)pin(path,!pinned);}).Glyph(lumen::icon::kPin).Disabled(missing);
-    menu.AddItem(L"在文件夹中显示",[this,path]{if(reveal)reveal(path);}).Glyph(lumen::icon::kFolderOpen).Disabled(missing);
-    menu.AddItem(L"复制文件路径",[this,path]{if(copy_path)copy_path(path);}).Glyph(lumen::icon::kCopy);
+    lpdf::Menu menu;
+    menu.AddItem(L"打开",[this,path]{if(open)open(path);}).Glyph(glyph::kOpenFile).Shortcut(L"Enter").Disabled(missing);
+    menu.AddItem(pinned?L"取消固定":L"固定到顶部",[this,path,pinned]{if(pin)pin(path,!pinned);}).Glyph(glyph::kPin).Disabled(missing);
+    menu.AddItem(L"在文件夹中显示",[this,path]{if(reveal)reveal(path);}).Glyph(glyph::kFolderOpen).Disabled(missing);
+    menu.AddItem(L"复制文件路径",[this,path]{if(copy_path)copy_path(path);}).Glyph(glyph::kCopy);
     menu.AddSeparator();
-    menu.AddItem(L"从列表中移除",[this,path]{if(remove)remove(path);}).Glyph(lumen::icon::kClose).Shortcut(L"Delete");
+    menu.AddItem(L"从列表中移除",[this,path]{if(remove)remove(path);}).Glyph(glyph::kClose).Shortcut(L"Delete");
     hover_={};Invalidate();
-    menu.Popup(*window,window_dip);
+    if(popup_menu)popup_menu(menu,window_dip);
     return true;
 }
-lumen::CursorShape RecentView::CursorAt(lumen::Point local)const{
-    return HitTest(local).part==Part::None?lumen::CursorShape::Arrow:lumen::CursorShape::Hand;
+lg::CursorShape RecentView::CursorAt(lg::Point local)const{
+    return HitTest(local).part==Part::None?lg::CursorShape::Arrow:lg::CursorShape::Hand;
 }
 }

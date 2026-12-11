@@ -51,7 +51,7 @@ std::vector<std::string> DownloadCandidates(const Asset& asset, const std::vecto
 std::string HostOf(std::string_view url);
 
 enum class InstallKind { Installer, Portable };
-// 程序目录下有 Inno Setup 卸载程序（unins000.exe）即视为安装版，否则为便携版。
+// 程序目录下有安装程序留下的卸载程序（自写安装程序的 uninstall.exe，或旧版 Inno Setup 的 unins000.exe）即视为安装版，否则为便携版。
 InstallKind DetectInstallKind(const fs::path& exeDir);
 
 // 便携版替换：staged 中的全部文件覆盖到 target；覆盖前先备份到 backup，任一文件失败即全部回滚，target 恢复原样。

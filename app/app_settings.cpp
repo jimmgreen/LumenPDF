@@ -27,6 +27,12 @@ AppSettings AppSettings::Parse(std::string_view text){
         else if(key=="sidebar_tab")s.sidebarTab=number(value,0,3,s.sidebarTab);
         else if(key=="paged")s.paged=number(value,0,1,0)!=0;
         else if(key=="dock_side")s.dockSide=number(value,0,3,0);
+        else if(key=="theme")s.theme=number(value,0,2,0);
+        else if(key=="background"){if(value.size()<=4096)s.background=value;}
+        else if(key=="background_match")s.backgroundMatch=number(value,0,1,1)!=0;
+        else if(key=="header_hidden")s.headerHidden=number(value,0,1,0)!=0;
+        else if(key=="props_hidden")s.propsHidden=number(value,0,1,0)!=0;
+        else if(key=="right_mouse_nav")s.rightMouseNav=number(value,0,1,0)!=0;
         else if(key=="auto_reload")s.autoReload=number(value,0,1,0)!=0;
         else if(key=="speech_rate")s.speechRate=number(value,-10,10,0);
         else if(key=="speech_voice")s.speechVoice=value;
@@ -40,7 +46,8 @@ std::string AppSettings::Serialize()const{
     std::ostringstream out;
     out<<"lumen-settings 1\n"<<"tone="<<tone<<"\nlayout="<<layout<<"\nfit="<<defaultFit<<"\nrestore="<<(restorePosition?1:0)
        <<"\nexternal_new_window="<<(externalNewWindow?1:0)<<"\nlogging="<<(logging?1:0)<<"\nexport_dpi="<<exportDpi<<"\nasked_default="<<(askedDefault?1:0)
-       <<"\nsidebar_width="<<sidebarWidth<<"\nsidebar_tab="<<sidebarTab<<"\npaged="<<(paged?1:0)<<"\nauto_reload="<<(autoReload?1:0)<<"\nspeech_rate="<<speechRate<<"\nspeech_voice="<<speechVoice<<"\nauto_update="<<(autoUpdate?1:0)<<"\nlast_update_check="<<lastUpdateCheck<<"\nskip_version="<<skipVersion<<"\ndock_side="<<dockSide<<"\n";
+       <<"\nsidebar_width="<<sidebarWidth<<"\nsidebar_tab="<<sidebarTab<<"\npaged="<<(paged?1:0)<<"\nauto_reload="<<(autoReload?1:0)<<"\nspeech_rate="<<speechRate<<"\nspeech_voice="<<speechVoice<<"\nauto_update="<<(autoUpdate?1:0)<<"\nlast_update_check="<<lastUpdateCheck<<"\nskip_version="<<skipVersion<<"\ndock_side="<<dockSide<<"\ntheme="<<theme<<"\nbackground="<<background<<"\nbackground_match="<<(backgroundMatch?1:0)
+       <<"\nheader_hidden="<<(headerHidden?1:0)<<"\nprops_hidden="<<(propsHidden?1:0)<<"\nright_mouse_nav="<<(rightMouseNav?1:0)<<"\n";
     return out.str();
 }
 AppSettings LoadSettingsFile(const std::filesystem::path& file){

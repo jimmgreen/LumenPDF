@@ -8,10 +8,10 @@
 #include <thread>
 
 namespace lpdf {
-using namespace lumen;
+using namespace lg;
 
 void Application::RotateView(int delta){
-    if(!loaded_||home_||mode_==3||window_.DialogActive())return;
+    if(!loaded_||home_||mode_==3||DialogActive())return;
     if(textEditor_.Active()){FinishText(true,[this,delta]{RotateView(delta);});return;}
     if(mode_==2)Mode(0);   // 页面视图显示真实方向；旋转视图在阅读 / 批注视图中进行
     const int next=delta==0?0:((canvas_->ViewRotation()+delta)%360+360)%360;
