@@ -72,6 +72,7 @@ public:
     std::function<void(bool)> open_changed;              // 打开 / 关上（应用据此禁用底下的界面、交还焦点）
 
     bool IsOpen() const noexcept { return open_; }
+    void EnablePrimary(bool enable) { if (primary_) primary_->Enabled(enable); }
     lg::Panel* Content() const noexcept { return content_; }
 
     // width：自定义卡片宽（DIP），0 = 按 spec.size 取档（400 / 520 / 600，与 LUMEN 的档位相当）。
@@ -137,6 +138,7 @@ public:
         if (!open_) return;
         switch (command) {
         case Command::Primary:
+            if (primary_ && !primary_->Enabled()) return;
             if (spec_.primary.action) spec_.primary.action();
             Dismiss(Result::Primary);
             break;

@@ -5,6 +5,7 @@
 #include "core/platform.h"
 #include <windows.h>
 int lg_main(std::span<const std::wstring_view> args) {
+    if(args.size()==3&&args[1]==L"--printer-worker")return lpdf::PrinterWorkerMain(args[2]);
     if(args.size()==4){const int worker=lpdf::OfficeWorkerMain(args[1],args[2],args[3]);if(worker>=0)return worker;}   // Word / Excel / PowerPoint 转换子进程
     try{
         // 安装/卸载程序调用：只改注册表，不显示窗口。

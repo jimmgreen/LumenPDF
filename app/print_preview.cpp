@@ -59,6 +59,11 @@ struct PrintPreviewState {
     SheetPreview* view{};ui::TextLabel *position{},*summary{},*paper{};ui::PdfButton *prev{},*next{},*prefs{};
     PrintSettings settings;std::vector<PrintSheet> sheets;int sheet{};bool landscape{};std::wstring error;
     bool open{true},ready{};int renders{};
+    enum class Driver { Idle, Reading, Queued, Editing };
+    Driver driver{Driver::Idle};
+    Cancel stop=std::make_shared<std::atomic_bool>(false);
+    std::wstring notice;
+    ~PrintPreviewState(){stop->store(true);}
     std::shared_ptr<std::atomic<uint64_t>> latest=std::make_shared<std::atomic<uint64_t>>(0);
 };
 
@@ -125,49 +130,65 @@ void Application::PrintOptions(){
     dialog.primary={L"选择打印机…",{}};dialog.close={L"取消",{}};
     dialog.on_result=[this,st](DialogResult result){
         if(result==DialogResult::Primary&&printPreview_==st){AcceptPrintPreview(false);return;}
-        st->open=false;if(printPreview_==st)printPreview_.reset();
+        st->stop->store(true);st->open=false;if(printPreview_==st)printPreview_.reset();
     };
     ShowDialog(std::move(dialog),800);
+    StartPrinterRequest(false);
     PrintPreviewRefresh();
-    // 纸张：先用上次的结果，同时在工作线程重新查询默认打印机（网络打印机可能较慢）。
-    auto post=window_.Dispatcher();auto alive=alive_;
-    worker_->Submit([this,post,alive,st](Engine&){
-        auto paper=std::make_shared<PaperInfo>(QueryPaper(st->settings.printer,st->settings.devMode));
-        post.Post([this,alive,st,paper]{
-            if(!alive->load())return;
-            const bool changed=!printPaper_||printPaper_->width!=paper->width||printPaper_->height!=paper->height||printPaper_->printer!=paper->printer
-                ||printPaper_->left!=paper->left||printPaper_->top!=paper->top||printPaper_->right!=paper->right||printPaper_->bottom!=paper->bottom;
-            printPaper_=*paper;
-            if(st->open&&printPreview_==st)PrintPreviewRefresh(changed);
-        });
-    },false);
 }
 
 void Application::PrintPreferences(){
-    auto st=printPreview_;if(!st||!st->open||!st->ready)return;
+    using Driver=PrintPreviewState::Driver;
+    auto st=printPreview_;
+    if(!st||!st->open||!st->ready||!DialogActive())return;
+    if(st->driver==Driver::Editing||st->driver==Driver::Queued)return;
+    // 只记一次点击，避免同时进入同一驱动的纸张查询和属性窗口。
+    if(st->driver==Driver::Reading)st->driver=Driver::Queued;
+    else StartPrinterRequest(true);
     PrintPreviewRefresh(false);
-    std::wstring printer=st->settings.printer;
-    if(printer.empty())printer=printPaper_&&!printPaper_->printer.empty()?printPaper_->printer:DefaultPrinterName();
-    if(printer.empty()){st->paper->Text(L"未找到打印机：请先在 Windows 设置中添加打印机");return;}
-    auto mode=printer==st->settings.printer?st->settings.devMode:std::vector<unsigned char>{};
-    const int before=st->landscape?2:1;
-    // 驱动对话框是模态的；取消时首选项与预览都保持不变。
-    if(!EditPrinterPreferences(static_cast<HWND>(window_.NativeHandle()),printer,mode,st->landscape))return;
-    if(!st->open||printPreview_!=st)return;
-    st->settings.printer=printer;st->settings.devMode=mode;
-    printSettings_.printer=printer;printSettings_.devMode=mode;
-    // 在驱动里改了方向：同步到预览的“方向”（会触发刷新）。
-    if(const int after=DevModeOrientation(mode);after&&after!=before)st->orient->SelectedIndex(after);
-    st->paper->Text(L"正在读取 "+printer+L" 的纸张…");
-    auto post=window_.Dispatcher();auto alive=alive_;
-    worker_->Submit([this,post,alive,st,printer,mode](Engine&){
-        auto paper=std::make_shared<PaperInfo>(QueryPaper(printer,mode));
-        post.Post([this,alive,st,paper]{
-            if(!alive->load())return;
-            printPaper_=*paper;
-            if(st->open&&printPreview_==st)PrintPreviewRefresh(true);
-        });
-    },false);
+}
+
+void Application::StartPrinterRequest(bool preferences){
+    using Driver=PrintPreviewState::Driver;
+    auto st=printPreview_;
+    st->driver=preferences?Driver::Editing:Driver::Reading;
+    st->notice.clear();
+    const bool landscape=st->landscape;
+    auto finish=[this,alive=alive_,weak=std::weak_ptr(st),preferences,landscape](PrinterReply reply){
+        auto current=weak.lock();
+        if(!alive->load()||!current||!current->open||printPreview_!=current||!DialogActive())return;
+        const bool queued=current->driver==Driver::Queued;
+        current->driver=Driver::Idle;
+        if(preferences){
+            if(reply.result==PrinterResult::Accepted){
+                auto& s=current->settings;
+                s.printer=std::move(reply.paper.printer);s.devMode=std::move(reply.devMode);
+                printSettings_.printer=s.printer;printSettings_.devMode=s.devMode;
+                const int after=DevModeOrientation(s.devMode);
+                if(after&&after!=(landscape?2:1))current->orient->SelectedIndex(after);
+                StartPrinterRequest(false);
+            }else if(reply.result==PrinterResult::NoPrinter)current->notice=L"未找到打印机，请先在 Windows 设置中添加打印机";
+            else if(reply.result==PrinterResult::Failed)current->notice=L"无法打开打印机首选项，请检查打印机连接后重试";
+            PrintPreviewRefresh(false);
+            return;
+        }
+        if(reply.result==PrinterResult::Failed)current->notice=L"未能读取打印机纸张，暂按 A4 预览";
+        printPaper_=std::move(reply.paper);
+        if(queued)StartPrinterRequest(true);
+        PrintPreviewRefresh();
+    };
+    auto printer=st->settings.printer;
+    if(preferences&&printer.empty()&&printPaper_)printer=printPaper_->printer;
+    // 只把参数快照交给后台线程。PDF 工作线程始终可以渲染、翻页和退出。
+    try{
+        std::thread([post=window_.Dispatcher(),finish,stop=st->stop,printer,mode=st->settings.devMode,preferences,landscape]{
+            PrinterReply reply;
+            try{reply=RunPrinterWorker(printer,mode,preferences,landscape,stop);}
+            catch(const Cancelled&){return;}
+            catch(const std::exception&){}
+            if(!stop->load())post.Post([finish,reply=std::move(reply)]()mutable{finish(std::move(reply));});
+        }).detach();
+    }catch(const std::system_error&){finish({});}
 }
 
 void Application::PrintPreviewStep(int delta){
@@ -216,7 +237,15 @@ void Application::PrintPreviewRefresh(bool render){
         st->summary->Text(text);
     }
     std::wstring paper;
-    if(!printPaper_)paper=L"正在读取默认打印机的纸张…";
+    using Driver=PrintPreviewState::Driver;
+    const bool editing=st->driver==Driver::Queued||st->driver==Driver::Editing;
+    st->prefs->Enabled(!editing);
+    sheet_->EnablePrimary(!editing);
+    if(st->driver==Driver::Queued)paper=L"正在读取纸张，完成后将打开打印机首选项…";
+    else if(st->driver==Driver::Editing)paper=L"正在等待打印机首选项，取消预览可停止等待";
+    else if(st->driver==Driver::Reading)paper=printPaper_?L"正在更新打印机纸张…":L"正在读取打印机纸张，暂按 A4 预览…";
+    else if(!st->notice.empty())paper=st->notice;
+    else if(!printPaper_)paper=L"暂按 A4 预览";
     else{
         paper=L"纸张："+PaperName(*printPaper_)+(st->landscape?L" 横向":L" 纵向")+(s.orientation==0?L"（自动）":L"");
         paper+=printPaper_->fromPrinter?L" · "+printPaper_->printer:printPaper_->printer.empty()?L" · 未找到打印机，按 A4 预览":L" · 无法读取打印机纸张，按 A4 预览";
@@ -228,10 +257,9 @@ void Application::PrintPreviewRefresh(bool render){
 void Application::PrintPreviewRender(){
     auto st=printPreview_;if(!st||!st->open||!st->view)return;
     if(st->sheets.empty()){++*st->latest;st->view->Clear();return;}
-    if(!printPaper_)return;   // 纸张查询完成后会再次刷新
     const uint64_t generation=++*st->latest;
     const auto settings=st->settings;const auto sheet=st->sheets[static_cast<size_t>(st->sheet)];
-    const auto paper=Oriented(*printPaper_,st->landscape);
+    const auto paper=Oriented(printPaper_.value_or(PaperInfo{}),st->landscape);
     auto post=window_.Dispatcher();auto alive=alive_;auto latest=st->latest;
     worker_->Submit([post,alive,latest,generation,settings,sheet,paper,st](Engine& e){
         if(latest->load()!=generation||!e.open)return;   // 已有更新的请求：跳过过时的渲染
@@ -251,7 +279,7 @@ void Application::AcceptPrintPreview(bool closeDialog){
     PrintPreviewRefresh(false);
     printSettings_=st->settings;
     const bool ok=!st->sheets.empty();const std::wstring why=st->error;
-    st->open=false;printPreview_.reset();
+    st->stop->store(true);st->open=false;printPreview_.reset();
     if(closeDialog&&DialogActive())CloseDialog();
     AfterDialog([this,ok,why]{
         if(!ok){Alert(L"没有可打印页面",why.empty()?L"请检查页码范围与奇偶页设置。":why);return;}
@@ -271,7 +299,7 @@ void Application::PrintPreviewSmoke(const fs::path& dir,int step,int waited,int 
     auto st=printPreview_;
     // 等待本步的预览渲染完成（renders 超过进入本步时的计数）。
     auto waitRender=[&]()->bool{
-        if(st&&st->renders>seen&&!st->sheets.empty())return true;
+        if(st&&st->driver==PrintPreviewState::Driver::Idle&&st->renders>seen&&!st->sheets.empty())return true;
         if(waited>60){fail(L"预览渲染超时，步骤 "+std::to_wstring(step));return false;}
         later(.25f,[this,dir,step,waited,seen]{PrintPreviewSmoke(dir,step,waited+1,seen);});return false;
     };
@@ -285,6 +313,45 @@ void Application::PrintPreviewSmoke(const fs::path& dir,int step,int waited,int 
     if(!loaded_||busy_){later(.3f,[this,dir,step,waited,seen]{PrintPreviewSmoke(dir,step,waited,seen);});return;}
     switch(step){
     case 0:
+        PrintOptions();
+        if(!printPreview_||!DialogActive()){fail(L"打印预览对话框未打开");return;}
+        PrintPreferences();PrintPreferences();
+        if(printPreview_->driver!=PrintPreviewState::Driver::Queued||printPreview_->prefs->Enabled()){
+            fail(L"纸张查询期间重复进入了首选项");return;
+        }
+        sheet_->Accept();
+        if(!DialogActive()){fail(L"等待首选项时进入了系统打印");return;}
+        CloseDialog();
+        return go(10);
+    case 10:
+        if(printPreview_||DialogActive()){fail(L"取消预览后仍在等待首选项");return;}
+        report(L"preferences.queued.cancelled=1");
+        // 让独立驱动窗口保持打开，主窗口必须能继续渲染另一面，并能主动终止等待。
+        printSettings_.printer=L"Microsoft Print to PDF";
+        PrintOptions();
+        printSettings_.printer.clear();
+        PrintPreferences();
+        return go(11);
+    case 11:
+        if(!st||waited>60){fail(L"未进入驱动首选项");return;}
+        if(st->driver==PrintPreviewState::Driver::Queued){
+            later(.25f,[this,dir,waited]{PrintPreviewSmoke(dir,11,waited+1,0);});return;
+        }
+        if(st->driver!=PrintPreviewState::Driver::Editing){fail(L"首选项意外结束");return;}
+        PrintPreviewStep(1);
+        return go(12);
+    case 12:
+        if(!st||st->driver!=PrintPreviewState::Driver::Editing||st->sheet!=1||waited>40){
+            fail(L"等待首选项时无法翻页");return;
+        }
+        if(st->renders<=seen||waited<2){
+            later(.25f,[this,dir,waited,seen]{PrintPreviewSmoke(dir,12,waited+1,seen);});return;
+        }
+        report(L"preferences.rendered=1");
+        CloseDialog();
+        return go(13);
+    case 13:
+        if(printPreview_||DialogActive()){fail(L"驱动窗口阻塞了取消预览");return;}
         PrintOptions();
         if(!printPreview_||!DialogActive()){fail(L"打印预览对话框未打开");return;}
         report(L"paper="+std::wstring(printPreview_->paper->Text()));

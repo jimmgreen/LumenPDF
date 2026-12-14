@@ -124,6 +124,7 @@ private:
     void PrintPreviewStep(int delta);
     void PrintPreviewRefresh(bool render=true);
     void PrintPreviewRender();
+    void StartPrinterRequest(bool preferences);
     void AcceptPrintPreview(bool closeDialog);
     void PrintPreviewSmoke(const fs::path& dir,int step,int waited=0,int seen=0);
     bool PasteShortcut();

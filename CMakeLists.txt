@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(LumenPDF VERSION 0.5.0 LANGUAGES C CXX RC)
+project(LumenPDF VERSION 0.5.1 LANGUAGES C CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
@@ -38,6 +38,7 @@ target_link_libraries(pdf_core PUBLIC
     "${MUPDF_LIBRARY_DIR}/libpkcs7.lib"
     crypt32 bcrypt ws2_32 ole32 oleaut32 shlwapi shell32 comdlg32 uuid dwrite gdiplus)
 lpdf_gui_executable(LumenPDF app/main.cpp app/canvas.cpp app/annotation_painter.cpp app/inline_editor.cpp app/text_format_bar.cpp app/application.cpp app/document_tabs.cpp app/annotation_tools.cpp app/signature_tools.cpp app/form_tools.cpp app/redaction_tools.cpp app/print_preview.cpp app/clipboard_image.cpp app/clipboard_tools.cpp app/view_rotation.cpp app/zoom_tools.cpp app/speech.cpp app/read_aloud.cpp app/merge_tools.cpp app/recent_files.cpp app/recent_view.cpp app/thumbnail_cache.cpp app/print_job.cpp app/shell_integration.cpp app/app_log.cpp app/app_settings.cpp app/update_core.cpp app/update_net.cpp app/update_install.cpp app/update_ui.cpp app/backgrounds.cpp app/background_picker.cpp app/app.rc)
+target_sources(LumenPDF PRIVATE app/print_worker.cpp)
 target_link_libraries(LumenPDF PRIVATE pdf_core liquidglass::liquidglass comctl32 uxtheme gdi32 sapi ole32 winhttp bcrypt windowscodecs)
 target_compile_definitions(LumenPDF PRIVATE LPDF_VERSION="${PROJECT_VERSION}" LPDF_VERSION_W=L"${PROJECT_VERSION}")
 # 生成链接映射：Release 无 PDB 时把崩溃日志里的“模块+偏移”对应到函数。
@@ -124,7 +125,7 @@ set_tests_properties(redaction PROPERTIES TIMEOUT 90)
 add_test(NAME redaction_ui COMMAND redaction_tests --ui $<TARGET_FILE:LumenPDF> "${CMAKE_CURRENT_BINARY_DIR}/redaction-ui-output")
 set_tests_properties(redaction_ui PROPERTIES TIMEOUT 70)
 
-add_executable(print_preview_tests tests/print_preview_tests.cpp app/print_job.cpp)
+add_executable(print_preview_tests tests/print_preview_tests.cpp app/print_job.cpp app/print_worker.cpp)
 target_link_libraries(print_preview_tests PRIVATE pdf_core gdi32)
 target_compile_options(print_preview_tests PRIVATE /W4 /permissive- /utf-8 /EHsc)
 target_compile_definitions(print_preview_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

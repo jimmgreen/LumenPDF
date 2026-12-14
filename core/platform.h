@@ -21,7 +21,7 @@ fs::path ExecutablePath();
 std::wstring QuoteArg(std::wstring_view argument);
 int RunProcess(const fs::path& executable, const std::vector<std::wstring>& arguments,
                const Cancel& cancel, unsigned timeoutSeconds = 120,
-               const fs::path& ownedWordRecord = {});
+               const fs::path& ownedWordRecord = {}, bool interactive = false);
 struct TempDirectory {
     fs::path path;
     TempDirectory();

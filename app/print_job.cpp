@@ -285,29 +285,31 @@ HDC ChoosePrinter(HWND owner,int pageCount,int currentPage,PrintSettings& settin
     if(settings.pages.empty()){DeleteDC(dialog.hDC);error=L"所选页码范围内没有页面。";return nullptr;}
     return dialog.hDC;
 }
-bool EditPrinterPreferences(HWND owner,const std::wstring& printer,std::vector<unsigned char>& devMode,bool landscape){
-    if(printer.empty())return false;
+PrinterResult EditPrinterPreferences(const std::wstring& printer,std::vector<unsigned char>& devMode,bool landscape){
+    if(printer.empty())return PrinterResult::NoPrinter;
     std::wstring name=printer;HANDLE handle{};
-    if(!OpenPrinterW(name.data(),&handle,nullptr))return false;
-    bool ok=false;
-    const LONG size=DocumentPropertiesW(owner,handle,name.data(),nullptr,nullptr,0);
-    if(size>0){
+    if(!OpenPrinterW(name.data(),&handle,nullptr))return PrinterResult::Failed;
+    auto status=PrinterResult::Failed;
+    const LONG size=DocumentPropertiesW(nullptr,handle,name.data(),nullptr,nullptr,0);
+    if(size>=static_cast<LONG>(offsetof(DEVMODEW,dmOrientation)+sizeof(short))){
         // 输入：已有首选项（同一台打印机）或驱动默认值；方向按当前预览，用户可在驱动对话框里再改。
         std::vector<unsigned char> in(static_cast<size_t>(size)),out(static_cast<size_t>(size));
         auto* input=reinterpret_cast<DEVMODEW*>(in.data());
         bool haveInput=false;
         if(ValidDevMode(devMode)&&devMode.size()<=in.size()){memcpy(in.data(),devMode.data(),devMode.size());haveInput=true;}
-        if(!haveInput)haveInput=DocumentPropertiesW(owner,handle,name.data(),input,nullptr,DM_OUT_BUFFER)==IDOK;
-        if(haveInput){
+        if(!haveInput)haveInput=DocumentPropertiesW(nullptr,handle,name.data(),input,nullptr,DM_OUT_BUFFER)==IDOK;
+        if(haveInput&&ValidDevMode(in)){
             input->dmFields|=DM_ORIENTATION;input->dmOrientation=static_cast<short>(landscape?DMORIENT_LANDSCAPE:DMORIENT_PORTRAIT);
-            const LONG result=DocumentPropertiesW(owner,handle,name.data(),reinterpret_cast<DEVMODEW*>(out.data()),input,DM_IN_BUFFER|DM_IN_PROMPT|DM_OUT_BUFFER);
+            // 不跨进程指定主窗口为 owner，避免驱动禁用或阻塞预览窗口。
+            const LONG result=DocumentPropertiesW(nullptr,handle,name.data(),reinterpret_cast<DEVMODEW*>(out.data()),input,DM_IN_BUFFER|DM_IN_PROMPT|DM_OUT_BUFFER);
+            if(result==IDCANCEL)status=PrinterResult::Cancelled;
             if(result==IDOK&&ValidDevMode(out)){
                 const auto* mode=reinterpret_cast<const DEVMODEW*>(out.data());
-                out.resize(static_cast<size_t>(mode->dmSize)+mode->dmDriverExtra);devMode=std::move(out);ok=true;
+                out.resize(static_cast<size_t>(mode->dmSize)+mode->dmDriverExtra);devMode=std::move(out);status=PrinterResult::Accepted;
             }
         }
     }
-    ClosePrinter(handle);return ok;
+    ClosePrinter(handle);return status;
 }
 int DevModeOrientation(const std::vector<unsigned char>& devMode){
     if(!ValidDevMode(devMode))return 0;

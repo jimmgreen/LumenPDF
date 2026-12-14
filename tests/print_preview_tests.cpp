@@ -4,6 +4,7 @@
 #include "core/platform.h"
 #include "core/signature.h"
 #include <windows.h>
+#include <ole2.h>
 #include <winspool.h>
 #include <algorithm>
 #include <cmath>
@@ -56,8 +57,43 @@ struct DefaultPrinterGuard {
     std::wstring name=DefaultPrinterName();
     ~DefaultPrinterGuard(){if(!name.empty()&&DefaultPrinterName()!=name)SetDefaultPrinterW(name.c_str());}
 };
+// 仅在测试子进程自己的线程上操作由虚拟打印机打开的属性页。
+void CALLBACK RespondToPreferences(HWND,UINT,UINT_PTR timer,DWORD){
+    EnumThreadWindows(GetCurrentThreadId(),[](HWND dialog,LPARAM id)->BOOL{
+        if(!IsWindowVisible(dialog)||!GetDlgItem(dialog,IDOK)||!GetDlgItem(dialog,IDCANCEL))return TRUE;
+        const int command=GetEnvironmentVariableW(L"LPDF_TEST_PREFS_OK",nullptr,0)?IDOK:IDCANCEL;
+        KillTimer(nullptr,id);
+        PostMessageW(GetDlgItem(dialog,command),BM_CLICK,0,0);
+        return FALSE;
+    },timer);
+}
+void TestPreferences(bool cancelDefault=false){
+    const std::wstring printer=cancelDefault?DefaultPrinterName():L"Microsoft Print to PDF";
+    auto stop=std::make_shared<std::atomic_bool>(false);
+    std::jthread watchdog([stop](std::stop_token end){
+        for(int i=0;i<200&&!end.stop_requested();++i)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        stop->store(true);
+    });
+    if(cancelDefault){
+        SetEnvironmentVariableW(L"LPDF_TEST_PREFS_OK",nullptr);
+        Require(!printer.empty(),"no default printer");
+        auto reply=RunPrinterWorker(printer,{},true,false,stop);
+        Require(reply.result==PrinterResult::Cancelled&&reply.devMode.empty(),"default printer preferences did not cancel");
+        std::wcout<<L"PASS cancelled preferences for "<<printer<<L"\n";
+        return;
+    }
+    SetEnvironmentVariableW(L"LPDF_TEST_PREFS_OK",L"1");
+    auto reply=RunPrinterWorker(printer,{},true,true,stop);
+    SetEnvironmentVariableW(L"LPDF_TEST_PREFS_OK",nullptr);
+    Require(reply.result==PrinterResult::Accepted&&reply.paper.printer==printer&&DevModeOrientation(reply.devMode)==2,"driver preferences: accept landscape");
+    auto paper=RunPrinterWorker(printer,reply.devMode,false,false,stop);
+    Require(paper.result==PrinterResult::Accepted&&paper.paper.fromPrinter,"driver preferences: read paper with returned DEVMODE");
+    auto cancelled=RunPrinterWorker(printer,reply.devMode,true,false,stop);
+    Require(cancelled.result==PrinterResult::Cancelled&&cancelled.devMode.empty(),"driver preferences: discard cancelled edits");
+}
 int RunUi(const fs::path& exe,const fs::path& out){
     DefaultPrinterGuard printerGuard;
+    TestPreferences();
     std::error_code error;fs::remove_all(out,error);fs::create_directories(out);
     const auto fixture=MakeFixture(out);
     SetEnvironmentVariableW(L"LPDF_PRINT_PREVIEW_SMOKE",out.c_str());
@@ -74,6 +110,8 @@ int RunUi(const fs::path& exe,const fs::path& out){
     auto r=ReadReport(reportFile);
     Require(wait==WAIT_OBJECT_0,"LumenPDF print preview smoke timed out (last status: "+Utf8(r[L"status"])+")");
     auto is=[&](const wchar_t* key,const wchar_t* value){Require(r[key]==value,Utf8(std::wstring(key)+L" = "+r[key]+L", expected "+value));};
+    is(L"preferences.queued.cancelled",L"1");
+    is(L"preferences.rendered",L"1");
     is(L"default.sheets",L"5");is(L"default.landscape",L"0");
     is(L"nup4.sheets",L"2");is(L"nup4.landscape",L"0");
     is(L"booklet.sheets",L"4");is(L"booklet.landscape",L"1");is(L"booklet.step",L"第 2 / 4 面");
@@ -105,6 +143,14 @@ int RunUi(const fs::path& exe,const fs::path& out){
 }
 int wmain(int argc,wchar_t** argv){
     try{
+        if(argc==2&&std::wstring_view(argv[1])==L"--cancel-default"){TestPreferences(true);return 0;}
+        if(argc==3&&std::wstring_view(argv[1])==L"--printer-worker"){
+            OleInitialize(nullptr);
+            SetTimer(nullptr,0,100,RespondToPreferences);
+            const int result=PrinterWorkerMain(argv[2]);
+            OleUninitialize();
+            return result;
+        }
         if(argc==4&&std::wstring_view(argv[1])==L"--ui")return RunUi(fs::absolute(argv[2]),fs::absolute(argv[3]));
         if(argc<2)throw std::runtime_error("usage: print_preview_tests <output> | --ui <LumenPDF.exe> <output>");
         const fs::path out=fs::absolute(argv[1]);
@@ -170,5 +216,6 @@ int wmain(int argc,wchar_t** argv){
         threw=false;try{RenderSheetPreview(d,s,{0},PaperInfo{0,0},600);}catch(...){threw=true;}Require(threw,"invalid paper rejected");
         std::cout<<"PASS print preview: "<<assertions<<" assertions; auto orientation, margins, paper names, page runs, shared layout, preview bitmaps (n-up, booklet, grayscale, annotations).\n";
         return 0;
-    }catch(const std::exception& e){std::cerr<<"FAIL print preview after "<<assertions<<" assertions: "<<e.what()<<"\n";return 1;}
+    }catch(const Cancelled&){std::cerr<<"FAIL printer preferences timed out\n";return 1;}
+    catch(const std::exception& e){std::cerr<<"FAIL print preview after "<<assertions<<" assertions: "<<e.what()<<"\n";return 1;}
 }

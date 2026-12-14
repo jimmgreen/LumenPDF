@@ -50,9 +50,17 @@ struct PaperInfo {
 std::wstring DefaultPrinterName();
 // 查询打印机（空 = 默认打印机）的默认纸张；可能较慢（网络打印机），应在工作线程调用。
 PaperInfo QueryPaper(const std::wstring& printer={},const std::vector<unsigned char>& devMode={});
-// 界面线程：弹出打印机驱动自己的“首选项”对话框（纸张、纸盒、双面、质量……）。devMode 为空时从驱动默认值开始；
-// landscape 预置方向。确定返回 true 并写回完整 DEVMODE；取消或出错返回 false，devMode 保持不变。
-bool EditPrinterPreferences(HWND owner,const std::wstring& printer,std::vector<unsigned char>& devMode,bool landscape);
+// 预览的驱动调用在独立进程中执行。只有确认后才替换完整 DEVMODE（含驱动私有数据）。
+enum class PrinterResult { Failed, Cancelled, Accepted, NoPrinter };
+PrinterResult EditPrinterPreferences(const std::wstring& printer,std::vector<unsigned char>& devMode,bool landscape);
+struct PrinterReply {
+    PrinterResult result{PrinterResult::Failed};
+    PaperInfo paper;
+    std::vector<unsigned char> devMode;
+};
+PrinterReply RunPrinterWorker(const std::wstring& printer,const std::vector<unsigned char>& mode,
+                              bool preferences,bool landscape,const Cancel& cancel);
+int PrinterWorkerMain(std::wstring_view name);
 // DEVMODE 中的纸张方向：1 纵向，2 横向，0 未指定 / 无效。
 int DevModeOrientation(const std::vector<unsigned char>& devMode);
 PaperInfo Oriented(const PaperInfo& portrait,bool landscape);

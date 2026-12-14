@@ -104,7 +104,7 @@ static void StopOwnedWord(const fs::path& record) {
     CloseHandle(process);
 }
 int RunProcess(const fs::path& exe, const std::vector<std::wstring>& args, const Cancel& cancel,
-               unsigned timeoutSeconds, const fs::path& record) {
+               unsigned timeoutSeconds, const fs::path& record, bool interactive) {
     CheckCancel(cancel);
     std::wstring command = QuoteArg(exe.wstring());
     for (const auto& arg : args) command += L" " + QuoteArg(arg);
@@ -115,7 +115,8 @@ int RunProcess(const fs::path& exe, const std::vector<std::wstring>& args, const
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit))) {
         CloseHandle(job); throw std::runtime_error("Cannot configure conversion job");
     }
-    STARTUPINFOW startup{sizeof(startup)}; startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_HIDE;
+    STARTUPINFOW startup{sizeof(startup)};
+    if (!interactive) { startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_HIDE; }
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                         nullptr, nullptr, &startup, &process)) {
@@ -126,11 +127,12 @@ int RunProcess(const fs::path& exe, const std::vector<std::wstring>& args, const
         CloseHandle(process.hThread); CloseHandle(process.hProcess); CloseHandle(job); StopOwnedWord(record);
         throw std::runtime_error("Cannot isolate conversion process");
     }
+    if (interactive) AllowSetForegroundWindow(process.dwProcessId);
     ResumeThread(process.hThread); CloseHandle(process.hThread);
     const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(timeoutSeconds) * 1000;
     bool cancelled = false, timeout = false;
     while (WaitForSingleObject(process.hProcess, 100) == WAIT_TIMEOUT) {
-        cancelled = cancel && cancel->load(); timeout = GetTickCount64() > deadline;
+        cancelled = cancel && cancel->load(); timeout = timeoutSeconds && GetTickCount64() > deadline;
         if (cancelled || timeout) { StopOwnedWord(record); TerminateJobObject(job, ERROR_CANCELLED); break; }
     }
     WaitForSingleObject(process.hProcess, 3000);
