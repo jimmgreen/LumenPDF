@@ -1,26 +1,26 @@
 {
   "schema": 1,
   "product": "LumenPDF",
-  "version": "0.5.0",
-  "tag": "v0.5.0",
-  "published": "2026-12-11",
-  "page": "https://github.com/jimmgreen/LumenPDF/releases/tag/v0.5.0",
-  "notes": "LumenPDF 0.5.0：界面整体换成液态玻璃（LiquidGlassUI），新增浅色模式。\n\n新增\n- 液态玻璃界面，浅色 / 深色一键切换；界面背景可选动态树苗或图片。\n- 悬浮工具坞可吸附四边；默认抓手工具。\n- 按住空格滚轮缩放；设置中可开启单手操作（右键拖动平移、右键+滚轮缩放）。\n- F8 收起顶部操作栏、Shift+F4 收起批注属性卡。\n- 打印预览“打印机首选项…”：直接设置纸张来源、双面、打印质量。\n- 矩形、椭圆新增云线线型；形状工具可连续绘制。\n\n修复\n- 部分 PDF 打开时报 “Invalid UTF-8 text”。\n- 混合缩放的多显示器上最大化溢出到另一块屏。\n- 设置、打印选项里的下拉框弹不出来。",
+  "version": "0.5.1",
+  "tag": "v0.5.1",
+  "published": "2026-12-14",
+  "page": "https://github.com/jimmgreen/LumenPDF/releases/tag/v0.5.1",
+  "notes": "修复了在打印预览中点击“打印机首选项…”时，打印机驱动响应慢导致整个窗口卡住的问题。\n\n- 读取纸张时先按上次的纸张或 A4 显示预览。此时点击一次首选项，读取结束后会自动打开。\n- 等待驱动响应时仍可翻页或取消预览。关闭预览会同时停止等待。\n- 在首选项中确认设置后，预览会按新纸张重新排版。取消则保留原设置。",
   "assets": {
     "setup": {
-      "name": "LumenPDF-0.5.0-setup.exe",
-      "size": 23797232,
-      "sha256": "078190153527f63ae9e5879304a5927464907537b0ab1e5b14c7676ca8429943",
+      "name": "LumenPDF-0.5.1-setup.exe",
+      "size": 23794384,
+      "sha256": "5d04e37be54379e7caad95cf95d9df75b83d288599ea9f691e8b052a774749e6",
       "urls": [
-        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.0/LumenPDF-0.5.0-setup.exe"
+        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.1/LumenPDF-0.5.1-setup.exe"
       ]
     },
     "portable": {
-      "name": "LumenPDF-0.5.0-portable-x64.zip",
-      "size": 28196705,
-      "sha256": "0a230c66c427da2c36d8368edc91d1e02423ac956e289c5e5ef61daa9045b0e5",
+      "name": "LumenPDF-0.5.1-portable-x64.zip",
+      "size": 28482131,
+      "sha256": "c7cf943cb3a8281e5258ecf873f7bd7ba9f619ca8d3654122c76f75e14f4523f",
       "urls": [
-        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.0/LumenPDF-0.5.0-portable-x64.zip"
+        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.1/LumenPDF-0.5.1-portable-x64.zip"
       ]
     }
   },
