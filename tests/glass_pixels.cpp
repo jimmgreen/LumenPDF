@@ -6,7 +6,7 @@
 #include <d2d1_3.h>
 #include <wrl/client.h>
 #include <cstdio>
-struct Surface : lg::GlassHost { using lg::GlassHost::Draw; using lg::GlassHost::Arrange; };
+struct Surface : lg::GlassHost { using lg::GlassHost::Draw; using lg::GlassHost::Arrange; using lg::GlassHost::DrawOverlay; };
 using Microsoft::WRL::ComPtr;
 static void check(HRESULT hr){if(FAILED(hr))throw std::runtime_error("D2D operation failed");}
 int main()try{
@@ -30,7 +30,8 @@ int main()try{
     };
     auto target=bitmap(D2D1_BITMAP_OPTIONS_TARGET);
     auto copy=bitmap(D2D1_BITMAP_OPTIONS_CPU_READ|D2D1_BITMAP_OPTIONS_CANNOT_DRAW);
-    auto render=[&](Surface& surface,lg::Control& owner,int mode,bool partial=false){
+    auto render=[&](Surface& surface,lg::Control& owner,int mode,bool partial=false,
+                    lg::Color neighbor={0,0,0,0},float gap=8.f){
         const float scale=mode==3?1.5f:1.f;
         auto shader=lg::SaplingsBackdrop(mode==1);
         if(mode==2){shader.time+=.25f;shader.center={.17f,.63f};}
@@ -47,6 +48,14 @@ int main()try{
         surface.Draw(painter,lg::Theme{});
         lg::GlassPaint glass{};glass.shape={{30,30,180,60},15};glass.material=surface.DefaultMaterial();
         if(!lg::PaintGlass(painter,owner,glass))throw std::runtime_error("glass draw failed");
+        // Paint the tinted button last so its neighbor needs the previous frame's color.
+        if(neighbor.a>0){
+            glass.shape={{210+gap,30,140,60},15};
+            glass.material=lg::Material::Tinted(neighbor);
+            glass.material.shadow=0; // Changing the gap must not move a shadow across the sample area.
+            if(!lg::PaintGlass(painter,owner,glass))throw std::runtime_error("neighbor draw failed");
+        }
+        surface.DrawOverlay(painter,lg::Theme{});
         if(surface.BackdropImageFailed())throw std::runtime_error("image load failed");
         if(partial)painter.PopClip();
         if(!painter.EndFrame())throw std::runtime_error("unbalanced frame");
@@ -74,5 +83,29 @@ int main()try{
         printf("state %d matches\n",mode);last=std::move(actual);
     }
     puts("PASS 11 glass states: fresh, changed, repeated and partially repainted pixels exact");
+    for(int mode:{0,1}){
+        Surface pair;auto& owner=pair.Add<lg::StackPanel>();
+        auto settled=[&](lg::Color color,float gap){
+            render(pair,owner,mode,false,color,gap);
+            auto result=render(pair,owner,mode,false,color,gap);
+            if(result!=render(pair,owner,mode,false,color,gap))throw std::runtime_error("spill accumulated on repaint");
+            return result;
+        };
+        const auto red=settled({1,0,0,1},8),blue=settled({0,0,1,1},8);
+        const auto distant=settled({0,0,1,1},32),gray=settled({.5f,.5f,.5f,1},32);
+        const auto neutral=settled({.5f,.5f,.5f,1},8),none=settled({0,0,0,0},8);
+        int changed=0;
+        for(int y=30;y<90;++y)for(int x=30;x<210;++x){
+            const int i=(y*w+x)*4;
+            for(int c=0;c<3;++c){
+                if(distant[i+c]!=gray[i+c])throw std::runtime_error("distant button cast a color");
+                if(neutral[i+c]!=none[i+c])throw std::runtime_error("gray button cast a color");
+                if(x<140&&red[i+c]!=blue[i+c])throw std::runtime_error("wrong edge changed");
+            }
+            if(red[i+2]>blue[i+2]+8&&blue[i]>red[i]+8)++changed;
+        }
+        if(changed<20)throw std::runtime_error("neighbor color missing from glass edge");
+        printf("PASS neighbor spill mode=%d, %d pixels followed red/blue, stable repaint\n",mode,changed);
+    }
     return 0;
 }catch(const std::exception& e){puts(e.what());return 1;}
