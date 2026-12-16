@@ -40,6 +40,7 @@ class SheetCard final : public lg::Column {
 public:
     float width = 460.0f;
     FitScroll* scroll = nullptr;
+    bool awaiting_result = false;  // on_result 读完这张卡片里的输入后才能销毁
 protected:
     lg::Size Measure(lg::Size available, const lg::Theme& theme) override {
         const float w = std::min(width, std::max(260.0f, available.w - 48.0f));
@@ -164,11 +165,18 @@ public:
         target_ = 0.0f;
         auto done = std::move(spec_.on_result);
         spec_ = {};
+        auto* closing = card_;
+        closing->awaiting_result = static_cast<bool>(done);
         if (MotionScale() <= 0.0f) Finish();
         else Animate();
         Invalidate();
         if (open_changed) open_changed(false);
-        if (done) Later([done = std::move(done), result] { done(result); });
+        if (done) Later([this, closing, done = std::move(done), result] {
+            done(result);
+            closing->awaiting_result = false;
+            // 关闭动画已结束（含系统禁用动画），或回调中已打开下一张卡片。
+            if (card_ != closing) Remove(*closing);
+        });
     }
     void Cancel() { Invoke(ResolvedCancel()); }
     bool Accept() {
@@ -264,8 +272,8 @@ private:
     // 旧卡片：先藏起来，下一轮消息循环再删（可能正处在它自己按钮的回调里）。
     void Retire(SheetCard* card) {
         card->Visible(false);
-        Later([this, card] { Remove(*card); });
         if (card_ == card) card_ = nullptr;
+        if (!card->awaiting_result) Later([this, card] { Remove(*card); });
     }
     void Finish() {
         alpha_ = 0.0f;

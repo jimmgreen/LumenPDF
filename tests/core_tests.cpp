@@ -381,6 +381,8 @@ int wmain(int argc,wchar_t** argv){
             bool provisional=false;
             Document idle;idle.Open(slow);
             const auto before=idle.Render(1,.5f);const auto annotations=idle.Annotations(1).size();
+            idle.TrimStore();
+            Require(idle.Render(1,.5f).bgra==before.bgra&&idle.Annotations(1).size()==annotations,"trim keeps rendered page and annotations");
             auto released=idle.ReleaseMemory();
             Require(released.reopened&&released.lists>=1&&released.pages>=1,"clean document reopens from its memory copy");
             Require(idle.Render(1,.5f).bgra==before.bgra&&idle.Annotations(1).size()==annotations&&!idle.Dirty(),"release keeps page and annotations");
@@ -395,10 +397,13 @@ int wmain(int argc,wchar_t** argv){
             Document edited;edited.Open(slow);
             edited.AddAnnotation(0,Tool::Rectangle,{50,50,40,40});
             const auto changed=edited.Render(0,.5f);Require(changed.bgra!=full[0].bgra,"edit visible");
+            edited.TrimStore();
+            Require(edited.Dirty()&&edited.Render(0,.5f).bgra==changed.bgra,"trim preserves unsaved edits");
             released=edited.ReleaseMemory();
             Require(!released.reopened&&edited.Dirty(),"modified document is never reopened");
             Require(edited.Render(0,.5f).bgra==changed.bgra,"edits survive release");
             edited.Undo();Require(edited.Render(0,.5f).bgra==full[0].bgra,"undo still works after release");
+            edited.TrimStore();Require(edited.Info().canRedo,"trim preserves redo history");
             Require(!edited.ReleaseMemory().reopened,"document with redo history is never reopened");
             std::cout<<"idle release: ok"<<std::endl;
         }
@@ -741,8 +746,25 @@ int wmain(int argc,wchar_t** argv){
             Require(d.SearchPage(0,L"UniqueReviewNeedle",opt).size()==1,"comment search");
             d.SetOutline({{L"UniqueBookmarkNeedle",0,0}});opt={};opt.bookmarks=true;Require(d.SearchPage(0,L"UniqueBookmarkNeedle",opt).size()==1,"bookmark search");
             auto visible=d.Render(0,.5f),withoutComments=d.Render(0,.5f,{},-1,false,true);Require(visible.bgra!=withoutComments.bgra,"annotation rendering switch");Require(d.Render(0,.5f).bgra==visible.bgra,"render cache separates annotation visibility");
+            auto renderCancel=std::make_shared<RenderCancel>();bool renderAbortSignaled=false;
+            const auto renderListener=renderCancel->Subscribe([&]{renderAbortSignaled=true;});
+            renderCancel->Cancel();Require(renderAbortSignaled&&renderCancel->load(),"render cancellation callback");
+            renderCancel->Unsubscribe(renderListener);
+            bool renderCancelled=false;
+            try{(void)d.Render(0,.5f,{},-1,false,false,nullptr,false,renderCancel);}catch(const Cancelled&){renderCancelled=true;}
+            Require(renderCancelled&&d.Render(0,.5f).bgra==visible.bgra,"cancelled tile render leaves cache usable");
             auto cancel=std::make_shared<std::atomic_bool>(true);bool searchCancelled=false;try{d.SearchPage(0,L"Links",{},cancel);}catch(const Cancelled&){searchCancelled=true;}Require(searchCancelled,"search cancellation");
         }
+        // Exercise the large-file mapped path and its clean-memory-release reopen lifetime.
+        const auto mappedPdf=out/L"mapped-open.pdf";
+        auto padded=ReadBytes(fs::path(__FILE__).parent_path()/L"fixtures/links.pdf");
+        padded.resize(16u*1024u*1024u,static_cast<unsigned char>(' '));
+        WriteBytes(mappedPdf,padded);
+        Document mapped; mapped.Open(mappedPdf);
+        Require(mapped.Info().pages.size()==3,"large mapped PDF opens");
+        Require(mapped.ReleaseMemory().reopened,"mapped source survives a clean release/reopen");
+        Require(mapped.Info().pages.size()==3,"mapped PDF remains readable after release/reopen");
+
         const auto regressionOutput = out / L"regression-properties";
         fs::create_directories(regressionOutput);
         const auto regressionFixtures = fs::path(__FILE__).parent_path() / L"fixtures";

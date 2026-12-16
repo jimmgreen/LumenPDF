@@ -16,10 +16,11 @@ struct Engine {
 };
 class Worker {
 public:
-    Worker():thread_([this]{Run();}){}
-    ~Worker(){Stop();thread_.join();}
+    Worker()=default;
+    ~Worker(){Stop();if(thread_.joinable())thread_.join();}
     void Stop(){
-        {std::lock_guard lock(mutex_);stopping_=true;important_.clear();render_.clear();deferred_.clear();background_.clear();}
+        {std::lock_guard lock(mutex_);stopping_=true;important_.clear();render_.clear();deferred_.clear();background_.clear();
+            if(!thread_.joinable())finished_.store(true);}
         wake_.notify_one();
     }
     bool Finished()const{return finished_.load();}
@@ -30,20 +31,22 @@ public:
         return true;
     }
     void Submit(std::function<void(Engine&)> job,bool priority=true){
-        {std::lock_guard lock(mutex_);if(stopping_)return;(priority?important_:render_).push_back(std::move(job));active_=Clock::now();}
+        {std::lock_guard lock(mutex_);if(stopping_)return;StartLocked();(priority?important_:render_).push_back(std::move(job));active_=Clock::now();}
         wake_.notify_one();
     }
     // 主视图图块全部画完后执行（正文先行页面的批注 / 链接补全），但先于侧栏缩略图。
     void SubmitDeferred(std::function<void(Engine&)> job){
-        {std::lock_guard lock(mutex_);if(stopping_)return;deferred_.push_back(std::move(job));}
+        {std::lock_guard lock(mutex_);if(stopping_)return;StartLocked();deferred_.push_back(std::move(job));}
         wake_.notify_one();
     }
     // 最低优先级：只在其他队列都为空时执行（侧栏缩略图等，不能挡住主视图的首屏）。
     void SubmitBackground(std::function<void(Engine&)> job){
-        {std::lock_guard lock(mutex_);if(stopping_)return;background_.push_back(std::move(job));}
+        {std::lock_guard lock(mutex_);if(stopping_)return;StartLocked();background_.push_back(std::move(job));}
         wake_.notify_one();
     }
 private:
+    // A vacant tab / home screen owns no engine thread until it receives work.
+    void StartLocked(){if(!thread_.joinable())thread_=std::thread([this]{Run();});}
     // deferred_ / background_ 只在前台队列（important_、render_）静止 kIdleGrace 之后才执行：打开或翻页后，
     // 界面要等下一帧布局才提交图块，这段空档里若先拿起一个不可中断的数秒任务（完整加载批注极多的页面、
     // 大图纸缩略图），首屏就会被它挡住。

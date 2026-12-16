@@ -3,6 +3,7 @@
 #include "font_catalog.h"
 #include <mupdf/fitz.h>
 #include <mupdf/pdf.h>
+extern "C" void fz_default_image_decode(void*,int,int,int,fz_irect*);
 #include <mupdf/ucdn.h>
 #include <windows.h>
 #include <bcrypt.h>
@@ -76,6 +77,48 @@ std::vector<unsigned char> ReadBytesReporting(const fs::path& path,const Progres
     }
     return data;
 }
+// Large PDFs are opened through a read-only file mapping instead of copying the entire
+// file into a second 200+ MiB heap buffer. MuPDF's memory stream borrows this view, so
+// the mapping must outlive the pdf_document. Mapping failures fall back to ReadBytesReporting.
+// MuPDF 1.28 seek_buffer narrows the delta to int. Memory streams keep
+// wp at the end and pos equal to the byte length for their entire lifetime.
+static void SeekLargeMemory(fz_context*,fz_stream* stream,int64_t offset,int whence){
+    const int64_t size=stream->pos;
+    const int64_t base=whence==SEEK_END?size:whence==SEEK_CUR?size-(stream->wp-stream->rp):0;
+    const int64_t target=base+std::clamp<int64_t>(offset,-base,size-base);
+    stream->rp=stream->wp-(size-target);
+}
+static fz_stream* OpenPdfMemory(fz_context* ctx,const unsigned char* source,size_t size){
+    auto* stream=fz_open_memory(ctx,source,size);
+    if(size>INT_MAX)stream->seek=SeekLargeMemory;
+    return stream;
+}
+struct MappedFile {
+    static constexpr int64_t Limit=(sizeof(void*)>=8?8LL:1LL)*1024*1024*1024;
+    HANDLE file{INVALID_HANDLE_VALUE};
+    HANDLE mapping{};
+    const unsigned char* view{};
+    size_t size{};
+    ~MappedFile(){
+        if(view)UnmapViewOfFile(view);
+        if(mapping)CloseHandle(mapping);
+        if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
+    }
+    static std::unique_ptr<MappedFile> Open(const fs::path& path){
+        auto result=std::make_unique<MappedFile>();
+        result->file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
+                                 nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_RANDOM_ACCESS,nullptr);
+        if(result->file==INVALID_HANDLE_VALUE)return {};
+        LARGE_INTEGER length{};
+        if(!GetFileSizeEx(result->file,&length)||length.QuadPart<=0||length.QuadPart>Limit)return {};
+        result->size=static_cast<size_t>(length.QuadPart);
+        result->mapping=CreateFileMappingW(result->file,nullptr,PAGE_READONLY,0,0,nullptr);
+        if(!result->mapping)return {};
+        result->view=static_cast<const unsigned char*>(MapViewOfFile(result->mapping,FILE_MAP_READ,0,0,0));
+        if(!result->view)return {};
+        return result;
+    }
+};
 template<class T, void(*Drop)(fz_context*,T*)> struct Held {
     fz_context* ctx{}; T* p{};
     Held(fz_context* c, T* v=nullptr) : ctx(c), p(v) {}
@@ -91,6 +134,16 @@ using Buffer = Held<fz_buffer,fz_drop_buffer>;
 using Stream = Held<fz_stream,fz_drop_stream>;
 using Object = Held<pdf_obj,pdf_drop_obj>;
 using Device = Held<fz_device,fz_drop_device>;
+// An abort can arrive after device creation but before RunAbortable enters its callback.
+// Normal rendering closes explicitly to propagate errors; close any unfinished device on unwind.
+static void DropRenderDevice(fz_context* ctx,fz_device* device){
+    if(device->close_device){
+        try{Call(ctx,[&]{fz_close_device(ctx,device);});}
+        catch(...){fz_warn(ctx,"render device cleanup failed during cancellation");}
+    }
+    fz_drop_device(ctx,device);
+}
+using RenderDevice = Held<fz_device,DropRenderDevice>;
 using Pixmap = Held<fz_pixmap,fz_drop_pixmap>;
 using Image = Held<fz_image,fz_drop_image>;
 using Stext = Held<fz_stext_page,fz_drop_stext_page>;
@@ -255,7 +308,9 @@ void ResetResourceCache(fz_context* ctx,pdf_document* doc){
 struct Document::Impl {
     fz_context* ctx{};
     pdf_document* doc{};
-    std::vector<unsigned char> bytes; std::wstring openedPassword;
+    std::vector<unsigned char> bytes;
+    std::unique_ptr<MappedFile> mappedFile;
+    std::wstring openedPassword;
     bool dirty{};
     fz_stext_page* selectionText{};
     int selectionPage{-1};
@@ -294,8 +349,24 @@ struct Document::Impl {
         CookieScope& operator=(const CookieScope&)=delete;
     };
     // 中止时 MuPDF 可能停止并返回，也可能抛出 FZ_ERROR_ABORT（Call 转成 runtime_error）：两种都报告为 Cancelled。
-    template<class F> void RunAbortable(fz_cookie& cookie,F&& function){
-        {CookieScope scope(*this,cookie);try{function();}catch(...){CheckAbort();throw;}}
+    template<class F> void RunAbortable(fz_cookie& cookie,F&& function,const RenderCancelToken& cancel={}){
+        CheckAbort();
+        if(cancel&&cancel->load(std::memory_order_acquire))throw Cancelled{};
+        CookieScope scope(*this,cookie);
+        const auto listener=cancel?cancel->Subscribe([this,&cookie]{
+            std::lock_guard lock(cookieMutex);
+            if(activeCookie==&cookie)std::atomic_ref<int>(activeCookie->abort).store(1,std::memory_order_release);
+        }):0;
+        struct Unsubscribe {
+            const RenderCancelToken& cancel;RenderCancel::ListenerId id;
+            ~Unsubscribe(){if(cancel)cancel->Unsubscribe(id);}
+        } unsubscribe{cancel,listener};
+        try{function();}
+        catch(...){
+            if(cancel&&cancel->load(std::memory_order_acquire))throw Cancelled{};
+            CheckAbort();throw;
+        }
+        if(cancel&&cancel->load(std::memory_order_acquire))throw Cancelled{};
         CheckAbort();
     }
     void DropPages(){for(auto& entry:pages)pdf_drop_page(ctx,entry.second);pages.clear();}
@@ -357,7 +428,17 @@ struct Document::Impl {
         }
         return *slot;
     }
-    Impl(){ctx=fz_new_context(nullptr,nullptr,96*1024*1024);if(!ctx)throw std::bad_alloc();fz_install_load_system_font_funcs(ctx,WindowsSystemFont,nullptr,ChineseFallback);}
+    int reuseBand=0;
+    static void DecodeBand(void* arg,int w,int h,int level,fz_irect* area){
+        fz_default_image_decode(nullptr,w,h,level,area);
+        const int span=*static_cast<int*>(arg);
+        const int limit=span==4800?1250:840;
+        if(span&&level==0&&w>=4096&&h>=4096&&w<=8192&&area->x1-area->x0<=limit&&area->y1-area->y0<=limit){
+            const int left=area->x0/span*span;
+            if(area->x1<=left+span){area->x0=left;area->x1=std::min(w,left+span);}
+        }
+    }
+    Impl(){ctx=fz_new_context(nullptr,nullptr,96*1024*1024);if(!ctx)throw std::bad_alloc();fz_tune_image_decode(ctx,DecodeBand,&reuseBand);fz_install_load_system_font_funcs(ctx,WindowsSystemFont,nullptr,ChineseFallback);}
     ~Impl(){ClearSelection();DropLists();DropPages();if(doc)pdf_drop_document(ctx,doc);if(ctx)fz_drop_context(ctx);}
     void Require(){if(!doc)throw std::runtime_error("Open a PDF first");}
     int Count(){Require();return Call(ctx,[&]{return pdf_count_pages(ctx,doc);});}
@@ -429,15 +510,28 @@ struct Document::Impl {
         }
         throw std::runtime_error("Annotation is no longer available");
     }
-    void Open(const fs::path& path,std::wstring_view password,const ProgressSink& progress={}){
+    void Open(const fs::path& path,std::wstring_view password,const ProgressSink& progress={},bool preview=false){
         CheckAbort();
-        // 始终分块读取，每块之间检查一次 Abort()（与 ReadBytes 相同的限制和错误）。
+        // Small inputs keep the cancellable sequential read path. Large PDFs map read-only
+        // so first-page parsing need not copy every byte into a second heap allocation.
         const ProgressSink checked=[this,&progress](const OperationProgress& event){CheckAbort();if(progress)progress(event);};
-        auto data=ReadBytesReporting(path,checked);
+        std::vector<unsigned char> data;
+        std::unique_ptr<MappedFile> mapped;
+        std::error_code sizeError;
+        const auto fileSize=fs::file_size(path,sizeError);
+        // Short-lived preview readers never replace the source. Keep editable opens unchanged.
+        if(!sizeError&&fileSize>=(preview?1ull:16ull)*1024*1024)mapped=MappedFile::Open(path);
+        if(!mapped&&!sizeError&&fileSize>MappedFile::Limit)
+            throw std::runtime_error(sizeof(void*)>=8?"PDF exceeds the 8 GiB input limit":"PDF exceeds the 1 GiB input limit");
+        if(!mapped&&!sizeError&&fileSize>1024ull*1024*1024)
+            throw std::runtime_error("Cannot map large PDF for reading; check file access and available memory");
+        if(!mapped)data=ReadBytesReporting(path,checked);
         CheckAbort();
-        if(data.empty())throw std::runtime_error("The file is empty");
+        const auto* source=mapped?mapped->view:data.data();
+        const size_t sourceSize=mapped?mapped->size:data.size();
+        if(!sourceSize)throw std::runtime_error("The file is empty");
         ReportProgress(progress,ProgressStage::Inspecting);
-        Stream stream(ctx,Call(ctx,[&]{return fz_open_memory(ctx,data.data(),data.size());}));
+        Stream stream(ctx,Call(ctx,[&]{return OpenPdfMemory(ctx,source,sourceSize);}));
         Pdf next(ctx,Call(ctx,[&]{return pdf_open_document_with_stream(ctx,stream.get());}));
         const auto pass=Utf8(password);
         if(Call(ctx,[&]{return pdf_needs_password(ctx,next.get());}) &&
@@ -446,17 +540,19 @@ struct Document::Impl {
         PrepareInfoDictionary(ctx,next.get());
         Call(ctx,[&]{pdf_enable_journal(ctx,next.get());});
         ClearSelection();Invalidate();if(doc)pdf_drop_document(ctx,doc);
-        doc=std::exchange(next.p,nullptr);bytes=std::move(data);openedPassword=password;dirty=false;
+        doc=std::exchange(next.p,nullptr);bytes=std::move(data);mappedFile=std::move(mapped);openedPassword=password;dirty=false;
     }
     MemoryRelease Release(){
         MemoryRelease result{lists.size(),pages.size(),false};
         for(const auto& [key,value]:lists)if(value.first.provisional)releasedProvisional.insert(key.page);
         DropLists();DropPages();
-        // 只有“内存文档 == 文件副本”时才能重开：已修改或有撤销记录的文档，其编辑就在已解析的对象里。
-        // （pdf_clear_xref 不区分增量段，会连同未保存的编辑一起丢掉，所以不用它。）
-        if(doc&&!dirty&&!bytes.empty()&&!Call(ctx,[&]{return pdf_can_undo(ctx,doc)||pdf_can_redo(ctx,doc);})){
+        // 仅在干净且保留了原始输入源（小文件缓冲或大文件映射）时重开；
+        // 已修改或有撤销记录的文档，其编辑就在已解析的对象里，不能丢弃。
+        const auto* source=mappedFile?mappedFile->view:bytes.data();
+        const size_t sourceSize=mappedFile?mappedFile->size:bytes.size();
+        if(doc&&!dirty&&source&&sourceSize&&!Call(ctx,[&]{return pdf_can_undo(ctx,doc)||pdf_can_redo(ctx,doc);})){
             try{
-                Stream stream(ctx,Call(ctx,[&]{return fz_open_memory(ctx,bytes.data(),bytes.size());}));
+                Stream stream(ctx,Call(ctx,[&]{return OpenPdfMemory(ctx,source,sourceSize);}));
                 Pdf next(ctx,Call(ctx,[&]{return pdf_open_document_with_stream(ctx,stream.get());}));
                 const auto pass=Utf8(openedPassword);
                 if(Call(ctx,[&]{return pdf_needs_password(ctx,next.get());})&&
@@ -489,9 +585,29 @@ struct Document::Impl {
         Call(ctx,[&]{pdf_save_document(ctx,doc,filename.c_str(),&options);});
     }
 };
+Bitmap PreviewThumbnail(const Bitmap& src,int w,int h){
+    if(w<=0||h<=0||w>360||h>300||src.width<w||src.height<h||src.stride<=0||
+       src.width>src.stride/4||src.bgra.size()/src.stride<static_cast<size_t>(src.height))return {};
+    Bitmap dst{w,h,w*4,{}};dst.bgra.resize(static_cast<size_t>(dst.stride)*h);
+    // Area average premultiplied BGRA; include edge pixels even for fractional ratios.
+    for(int y=0;y<h;++y){
+        const int y0=int(int64_t(y)*src.height/h),y1=int(int64_t(y+1)*src.height/h);
+        for(int x=0;x<w;++x){
+            const int x0=int(int64_t(x)*src.width/w),x1=int(int64_t(x+1)*src.width/w);
+            uint64_t sum[4]{};const uint64_t count=uint64_t(x1-x0)*(y1-y0);
+            for(int j=y0;j<y1;++j){
+                auto p=src.bgra.data()+size_t(j)*src.stride+4*x0;
+                for(int i=x0;i<x1;++i,p+=4)for(int c=0;c<4;++c)sum[c]+=p[c];
+            }
+            for(int c=0;c<4;++c)dst.bgra[y*dst.stride+4*x+c]=static_cast<unsigned char>((sum[c]+count/2)/count);
+        }
+    }
+    return dst;
+}
 Document::Document():impl_(std::make_unique<Impl>()){}
 Document::~Document()=default;
 void Document::Open(const fs::path& path,std::wstring_view password,const ProgressSink& progress){impl_->Open(path,password,progress);}
+void Document::OpenForPreview(const fs::path& path){impl_->Open(path,{},{},true);}
 void Document::Abort() noexcept{
     auto& d=*impl_;d.aborted.store(true,std::memory_order_release);
     std::lock_guard lock(d.cookieMutex);
@@ -500,7 +616,9 @@ void Document::Abort() noexcept{
 void Document::Close(){
     auto& d=*impl_;d.ClearSelection();d.Invalidate();
     if(d.doc){pdf_drop_document(d.ctx,d.doc);d.doc=nullptr;}
-    d.bytes.clear();d.openedPassword.clear();d.dirty=false;
+    // The context survives Close; release cached decoded images from the old PDF.
+    fz_empty_store(d.ctx);
+    std::vector<unsigned char>().swap(d.bytes);d.mappedFile.reset();d.openedPassword.clear();d.dirty=false;
 }
 bool Document::IsOpen()const{return impl_->doc!=nullptr;}
 void Document::Reload(const fs::path& path){const auto password=impl_->openedPassword;Open(path,password);}
@@ -509,14 +627,47 @@ void Document::New(){
     PrepareInfoDictionary(d.ctx,next.get());
     Call(d.ctx,[&]{pdf_enable_journal(d.ctx,next.get());});
     d.ClearSelection();d.Invalidate();if(d.doc)pdf_drop_document(d.ctx,d.doc);
-    d.doc=std::exchange(next.p,nullptr);d.bytes.clear();d.openedPassword.clear();d.dirty=false;InsertBlank(-1);
+    d.doc=std::exchange(next.p,nullptr);d.bytes.clear();d.mappedFile.reset();d.openedPassword.clear();d.dirty=false;InsertBlank(-1);
 }
+bool Document::DenseVectorPreview(int page){
+    auto& d=*impl_;d.CheckAbort();
+    if(d.dirty||d.lists.contains(Impl::ListKey{page,-1,true}))return false;
+    try{return Call(d.ctx,[&]{
+        auto* obj=pdf_lookup_page_obj(d.ctx,d.doc,page);
+        auto* res=pdf_dict_get_inheritable(d.ctx,obj,PDF_NAME(Resources));
+        if(pdf_dict_get(d.ctx,obj,PDF_NAME(Annots))||pdf_dict_len(d.ctx,pdf_dict_get(d.ctx,res,PDF_NAME(XObject)))||
+           pdf_dict_len(d.ctx,pdf_dict_get(d.ctx,res,PDF_NAME(Font))))return false;
+        auto* data=pdf_dict_get(d.ctx,obj,PDF_NAME(Contents));
+        if(pdf_is_array(d.ctx,data)){
+            if(pdf_array_len(d.ctx,data)!=1)return false;
+            data=pdf_array_get(d.ctx,data,0);
+        }
+        return pdf_dict_get_int(d.ctx,data,PDF_NAME(Length))>=384*1024;
+    });}catch(...){return false;}
+}
+bool Document::LargeImagePreview(int page){
+    auto& d=*impl_;d.CheckAbort();
+    try{return Call(d.ctx,[&]{
+        auto* obj=pdf_lookup_page_obj(d.ctx,d.doc,page);
+        if(pdf_dict_get(d.ctx,obj,PDF_NAME(Annots)))return false;
+        auto* res=pdf_dict_get_inheritable(d.ctx,obj,PDF_NAME(Resources));
+        auto* images=pdf_dict_get(d.ctx,res,PDF_NAME(XObject));
+        if(pdf_dict_len(d.ctx,images)!=1||pdf_dict_len(d.ctx,pdf_dict_get(d.ctx,res,PDF_NAME(Font))))return false;
+        auto* image=pdf_dict_get_val(d.ctx,images,0);
+        return pdf_name_eq(d.ctx,pdf_dict_get(d.ctx,image,PDF_NAME(Subtype)),PDF_NAME(Image))&&
+            pdf_dict_get_int(d.ctx,image,PDF_NAME(Width))>=4096&&pdf_dict_get_int(d.ctx,image,PDF_NAME(Height))>=4096;
+    });}catch(...){return false;}
+}
+int Document::PageCountForPreview(){impl_->CheckAbort();return impl_->Count();}
+PageInfo Document::PreviewGeometry(int page){impl_->CheckAbort();return impl_->Geometry(page);}
 DocumentInfo Document::Info(const ProgressSink& progress){
     auto& d=*impl_;DocumentInfo info;
     // 未打开文档时 d.doc 为空：pdf_trailer 会直接解引用空指针（不是 MuPDF 异常），必须先判断。
     info.hasForm=d.doc&&Call(d.ctx,[&]{return pdf_array_len(d.ctx,pdf_dict_getp(d.ctx,pdf_trailer(d.ctx,d.doc),"Root/AcroForm/Fields"))>0;});
     const int n=d.Count();info.pages.reserve(static_cast<size_t>(n));
+    info.labels.reserve(static_cast<size_t>(n));
     for(int i=0;i<n;++i){
+        if((i&63)==0)d.CheckAbort();
         info.pages.push_back(d.Geometry(i));char label[1024]{};Call(d.ctx,[&]{pdf_page_label(d.ctx,d.doc,i,label,sizeof(label));});info.labels.push_back(Wide(label));
         if(progress&&((i&63)==63||i+1==n))ReportProgress(progress,ProgressStage::Inspecting,static_cast<uint64_t>(i)+1,static_cast<uint64_t>(n));
     }
@@ -613,8 +764,9 @@ void RecordPage(fz_context* ctx,pdf_page* page,fz_device* device,int hiddenAnnot
     pdf_run_page_widgets(ctx,page,device,fz_identity,cookie);
 }
 }
-Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hiddenAnnotation,bool hideLumenText,bool hideAnnotations,bool* provisional){
+Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hiddenAnnotation,bool hideLumenText,bool hideAnnotations,bool* provisional,bool motionPreview,const RenderCancelToken& cancel){
     auto& d=*impl_;d.Require();d.CheckAbort();
+    if(cancel&&cancel->load(std::memory_order_acquire))throw Cancelled{};
     if(!std::isfinite(scale)||scale<=0||scale>8)throw std::runtime_error("Invalid render scale");
     if(hideAnnotations){hiddenAnnotation=-2;hideLumenText=false;}
     const Impl::ListKey key{number,hiddenAnnotation,hideLumenText};
@@ -628,12 +780,20 @@ Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hidd
         const auto bounds=Call(d.ctx,[&]{return pdf_bound_page(d.ctx,page.get(),FZ_CROP_BOX);});
         const auto uiText=hideLumenText?LumenTextLayer(d.ctx,page.get()):std::vector<int>{};
         DisplayList list(d.ctx,Call(d.ctx,[&]{return fz_new_display_list(d.ctx,bounds);}));
-        Device recorder(d.ctx,Call(d.ctx,[&]{return fz_new_list_device(d.ctx,list.get());}));
+        RenderDevice recorder(d.ctx,Call(d.ctx,[&]{return fz_new_list_device(d.ctx,list.get());}));
         fz_cookie cookie{};
         d.CheckAbort();
         // 中止时录制不完整：RunAbortable 抛出 Cancelled，list 由 RAII 释放，绝不进入缓存。
-        d.RunAbortable(cookie,[&]{Call(d.ctx,[&]{RecordPage(d.ctx,page.get(),recorder.get(),hiddenAnnotation,uiText,&cookie);fz_close_device(d.ctx,recorder.get());});});
-        while(d.lists.size()>=Impl::kMaxLists&&!d.listOrder.empty()){
+        d.RunAbortable(cookie,[&]{Call(d.ctx,[&]{RecordPage(d.ctx,page.get(),recorder.get(),hiddenAnnotation,uiText,&cookie);fz_close_device(d.ctx,recorder.get());});},cancel);
+        // Sample only on cache misses. Keep the normal LRU on unconstrained machines.
+        size_t listLimit=Impl::kMaxLists;
+        MEMORYSTATUSEX memory{};
+        memory.dwLength=sizeof(memory);
+        if(GlobalMemoryStatusEx(&memory)){
+            if(memory.dwMemoryLoad>=90 || memory.ullAvailPhys<512ull*1024*1024)listLimit=4;
+            else if(memory.dwMemoryLoad>=80 || memory.ullAvailPhys<1536ull*1024*1024)listLimit=12;
+        }
+        while(d.lists.size()>=listLimit&&!d.listOrder.empty()){
             auto last=d.lists.find(d.listOrder.back());
             if(last!=d.lists.end()){if(last->second.first.list)fz_drop_display_list(d.ctx,last->second.first.list);d.lists.erase(last);}
             d.listOrder.pop_back();
@@ -651,9 +811,15 @@ Bitmap Document::Render(int number,float scale,std::optional<Rect> clip,int hidd
     const auto box=fz_round_rect(fz_transform_rect(region,matrix));
     Bitmap result=NewRasterBitmap(box,255,"Render region exceeds bitmap limit");
     Pixmap pix=BorrowRasterPixmap(d.ctx,box,result);
-    Device device(d.ctx,Call(d.ctx,[&]{return fz_new_draw_device(d.ctx,fz_identity,pix.get());}));
+    RenderDevice device(d.ctx,Call(d.ctx,[&]{return fz_new_draw_device(d.ctx,fz_identity,pix.get());}));
     fz_cookie cookie{};
-    d.RunAbortable(cookie,[&]{Call(d.ctx,[&]{fz_run_display_list(d.ctx,entry.list,device.get(),matrix,fz_transform_rect(region,matrix),&cookie);fz_close_device(d.ctx,device.get());});});
+    struct RestoreBand { int& flag; int old; ~RestoreBand(){flag=old;} } restore{d.reuseBand,d.reuseBand};
+    d.reuseBand=0;
+    if(clip&&result.width<=770&&result.height<=770&&hiddenAnnotation==-1){
+        if(scale==8.f)d.reuseBand=3200;
+        else if(motionPreview&&scale>=5.f&&scale<8.f)d.reuseBand=4800;
+    }
+    d.RunAbortable(cookie,[&]{Call(d.ctx,[&]{fz_run_display_list(d.ctx,entry.list,device.get(),matrix,fz_transform_rect(region,matrix),&cookie);fz_close_device(d.ctx,device.get());});},cancel);
     if(cookie.errors)throw std::runtime_error("PDF page could not be rendered completely");
     return result;
 }
@@ -1721,6 +1887,12 @@ void Document::ExportText(const fs::path& destination,const Cancel& cancel){
 void Document::MarkDirty(){impl_->dirty=true;}
 bool Document::Dirty() const {return impl_->dirty;}
 Document::MemoryRelease Document::ReleaseMemory(){auto& d=*impl_;d.Require();return d.Release();}
+void Document::TrimStore(){
+    auto& d=*impl_;d.Require();
+    // MuPDF 1.28 computes the target from the configured 96 MiB limit, not current use.
+    // Keep ~3.84 MiB for small pages; large decoded scans can be reconstructed.
+    Call(d.ctx,[&]{fz_shrink_store(d.ctx,4);});
+}
 bool Document::OpenedWithPassword() const {return !impl_->openedPassword.empty();}
 void Document::Snapshot(const fs::path& path){const bool dirty=impl_->dirty;try{Save(path);}catch(...){impl_->dirty=dirty;throw;}impl_->dirty=dirty;}
 void Document::Extract(const std::vector<int>& pages,const fs::path& destination){
@@ -2039,7 +2211,7 @@ void Document::NewFromImage(const fs::path& image){
     }
     Call(d.ctx,[&]{pdf_enable_journal(d.ctx,next.get());});
     d.ClearSelection();d.Invalidate();if(d.doc)pdf_drop_document(d.ctx,d.doc);
-    d.doc=std::exchange(next.p,nullptr);d.bytes.clear();d.openedPassword.clear();d.dirty=true;
+    d.doc=std::exchange(next.p,nullptr);d.bytes.clear();d.mappedFile.reset();d.openedPassword.clear();d.dirty=true;
 }
 void Document::InsertImagePage(int after,const fs::path& image){
     auto& d=*impl_;d.Require();const auto name=PathString(image);

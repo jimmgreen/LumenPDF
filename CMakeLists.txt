@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(LumenPDF VERSION 0.5.1 LANGUAGES C CXX RC)
+project(LumenPDF VERSION 0.5.2 LANGUAGES C CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
@@ -55,8 +55,12 @@ enable_testing()
 add_test(NAME pdf_core COMMAND pdf_tests "${CMAKE_CURRENT_BINARY_DIR}/test-output")
 set_tests_properties(pdf_core PROPERTIES TIMEOUT 120)
 
-
-
+add_executable(split_dialog_tests tests/split_dialog_tests.cpp)
+target_link_libraries(split_dialog_tests PRIVATE liquidglass::liquidglass pdf_core)
+target_compile_options(split_dialog_tests PRIVATE /W4 /permissive- /utf-8 /EHsc)
+target_compile_definitions(split_dialog_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_test(NAME split_dialog COMMAND split_dialog_tests)
+set_tests_properties(split_dialog PROPERTIES TIMEOUT 30)
 
 
 add_executable(canvas_tests tests/canvas_tests.cpp app/canvas.cpp app/annotation_painter.cpp)

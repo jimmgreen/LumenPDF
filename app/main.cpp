@@ -1,5 +1,6 @@
 #include <lg/Main.h>
 #include "application.h"
+#include "startup_probe.h"
 #include "shell_integration.h"
 #include "update_install.h"
 #include "core/platform.h"
@@ -35,11 +36,15 @@ int lg_main(std::span<const std::wstring_view> args) {
                 // 主实例无响应（仍在启动或已挂起）：合并请求不能丢，退为独立窗口处理。
             }
         }
+        lpdf::startup::Begin(smoke);
         lpdf::Application application;
+        lpdf::startup::Mark("constructed");
         if(instance&&!instance->Secondary())instance->Listen([&application](lpdf::fs::path path,bool toMerge){
             if(toMerge)application.AcceptMerge(path);else application.AcceptExternal(path);
         });
         if(merge)return application.Run({},smoke,initial);
-        return application.Run(initial,smoke);
+        const int result=application.Run(initial,smoke);
+        lpdf::startup::Save();
+        return result;
     }catch(const std::exception& e){MessageBoxW(nullptr,lpdf::Wide(e.what()).c_str(),L"LumenPDF",MB_ICONERROR);return 1;}
 }

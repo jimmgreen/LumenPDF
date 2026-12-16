@@ -328,9 +328,9 @@ private:
     std::shared_ptr<Worker> worker_;
     // “最近打开”缩略图专用线程：不能和文档引擎共用 worker_，否则正在生成的缩略图
     // （大图纸可达数秒，且无法抢占）会挡住刚双击的文档。
-    std::shared_ptr<Worker> thumbWorker_=std::make_shared<Worker>();
+    std::shared_ptr<Worker> thumbWorker_;
     // 磁盘缓存读取线程：命中的侧栏缩略图不必排在文档引擎的队列后面（引擎可能正忙于正文或补全批注）。
-    std::shared_ptr<Worker> cacheWorker_=std::make_shared<Worker>();
+    std::shared_ptr<Worker> cacheWorker_;
     // 各文档与磁盘文件一致时的缓存身份（引擎线程在打开 / 保存 / 重新载入后投递，先于 Refresh 到达）。
     std::map<uint64_t,std::wstring> cacheIds_;
     std::function<void(const std::wstring&)> CacheIdentitySink();
@@ -353,8 +353,15 @@ private:
         int page{},annotation{-1},hit{-1},mode{},side{},layout{};
         bool hand{},hideAnnotations{};
         // 空闲释放内存：进入闲置（后台标签 / 主页 / 窗口最小化）的时刻，以及本次闲置是否已释放。
-        std::chrono::steady_clock::time_point idleSince{};
+        std::chrono::steady_clock::time_point idleSince{},lastActivation{},protectUntil{};
         bool memoryReleased{};
+        // UI owns the token; the worker only checks its cancellation flag.
+        std::shared_ptr<std::atomic_bool> idleJob,trimJob;
+        void Wake(){
+            if(trimJob){trimJob->store(true);trimJob.reset();}
+            if(idleJob){idleJob->store(true);idleJob.reset();}
+            idleSince={};memoryReleased=false;
+        }
         PdfCanvas::ViewState view;
         std::vector<PdfCanvas::ViewState> back,forward;
         std::shared_ptr<std::atomic_bool> backupPending=std::make_shared<std::atomic_bool>(false);
@@ -384,9 +391,11 @@ private:
     std::shared_ptr<std::atomic_uint64_t> referenceGeneration_=std::make_shared<std::atomic_uint64_t>(1);
     bool syncingTabs_{},switchingDocuments_{},openDrainScheduled_{};
     int splitMode_{},pendingSplitMode_{};
+    bool sidebarBeforeSplit_{};
     std::deque<fs::path> pendingOpen_;
     std::shared_ptr<DocumentSession> FindDocument(uint64_t id)const;
     void CaptureDocument();
+    void TrimColdStores();
     bool BeginDocument();
     void NewDocument();
     void ActivateDocument(uint64_t id);
@@ -465,6 +474,7 @@ private:
     lg::Row* header_{};
     lg::Column *rail_{},*dock_{};   // 左侧模式栏、左侧悬浮工具坞
     lg::Row* textBar_{};
+    lg::Window::TimerId spotlightResume_{};
     lg::GlassHost* glassHost_{};      // 液态玻璃宿主：工作区根（彩色背景，演示时换纯黑）
     lg::WindowFrame* frame_{};        // 玻璃标题栏（代替 LUMEN 标题栏：背景一直铺到窗口顶）
     ui::PdfButton* themeButton_{};

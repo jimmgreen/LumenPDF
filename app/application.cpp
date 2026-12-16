@@ -1,4 +1,5 @@
 #include "application.h"
+#include "startup_probe.h"
 #include "speech.h"
 #include "shell_integration.h"
 #include "app_log.h"
@@ -23,6 +24,7 @@
 #include <ctime>
 #include <chrono>
 namespace lpdf {
+void BeginTabProbe(const PdfCanvas*,int);
 using namespace lg;
 namespace {
 // 磁盘缓存身份：只给 PDF 源文件（转换所得的文档与转换器版本有关，不缓存）。
@@ -99,9 +101,11 @@ void Clipboard(HWND owner,const std::wstring& text){
 std::wstring ErrorText(const std::exception& e){try{return Wide(e.what());}catch(...){return L"文件操作失败，请检查文件路径、权限和可用空间。";}}
 
 }
-Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860},.backdrop=Backdrop::None}),worker_(std::make_shared<Worker>()){
+Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860},.backdrop=Backdrop::None,.titleBar=false}),worker_(std::make_shared<Worker>()){
+    startup::Mark("members");
     for(size_t i=0;i<toolStyles_.size();++i)toolStyles_[i]=DefaultAnnotationStyle(static_cast<Tool>(i));
     window_.GlowIntensity(ui::GlowIntensity);window_.MinSize({1050,720});Build();
+    startup::Mark("controls");
     PWSTR local=nullptr;if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&local))){
         recoveryRoot_=fs::path(local)/L"LumenPDF/Recovery";CoTaskMemFree(local);
         std::error_code error;fs::create_directories(recoveryRoot_,error);
@@ -201,6 +205,22 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
     window_.BindShortcut(L"F3",[this]{if(loaded_&&!busy_&&!hits_.empty())Hit(1);});
     window_.BindShortcut(L"Shift+F3",[this]{if(loaded_&&!busy_&&!hits_.empty())Hit(-1);});
     window_.OnNativeMessage([this](uint32_t msg,std::uintptr_t w,std::intptr_t l){
+        // Large reading windows: defer only decorative pointer motion, never canvas input.
+        if(msg==WM_MOUSEWHEEL&&loaded_&&!home_&&mode_==0&&!presenting_&&!DialogActive()&&
+           canvas_&&canvas_->Visible()&&glassHost_&&glassHost_->Spotlight()&&!(w&(MK_CONTROL|MK_SHIFT))){
+            const auto size=window_.ClientSize();const float scale=window_.Scale();
+            POINT pt{static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l))};
+            if(size.w*size.h*scale*scale>4.f*1024*1024&&ScreenToClient(static_cast<HWND>(window_.NativeHandle()),&pt)&&
+               canvas_->AbsoluteBounds().Contains({pt.x/scale,pt.y/scale})){
+                window_.ClearTimer(spotlightResume_);
+                spotlightResume_=window_.SetTimeout(.18f,[this]{
+                    spotlightResume_=0;
+                    if(glassHost_)glassHost_->DeferSpotlight(false);
+                });
+                glassHost_->DeferSpotlight(spotlightResume_!=0);
+            }
+        }
+        if(msg==WM_SIZE&&w!=SIZE_MINIMIZED&&activeDocument_&&!home_)activeDocument_->Wake();
         if((msg==WM_MOVE||msg==WM_SIZE)&&canvas_&&textEditor_.Active())canvas_->RepositionEditor();
         // 空格按住/松开：控件树只有按下事件，松开从原生消息得知。按下先于分发，可把焦点从按钮移到页面。
         if(canvas_&&w==VK_SPACE&&(msg==WM_KEYDOWN||msg==WM_KEYUP))SpaceKey(msg==WM_KEYDOWN,(l&(1<<30))!=0);
@@ -255,8 +275,10 @@ int Application::Run(const fs::path& initial,bool smoke,const fs::path& mergeFil
     }
     smoke_=smoke;if(smoke)thumbcache::SetRoot({});   // 冒烟测试不读写用户的缩略图缓存
     LoadRecent();log::InstallCrashHandler();log::Info(L"启动 LumenPDF " LPDF_VERSION_W);
+    startup::Mark("settings");
     if(mergeFile.empty()&&!initial.empty()){ShowOpening(initial,false);SetBusy(false);}   // 双击 PDF 启动：首帧就是加载页，不先闪主页
     window_.Show();ApplyIcon();
+    startup::Mark("shown");
     if(!smoke_)RepairShell();
     ScheduleUpdateCheck();
     if(!mergeFile.empty())AcceptMerge(mergeFile);
@@ -292,10 +314,105 @@ int Application::Run(const fs::path& initial,bool smoke,const fs::path& mergeFil
                 }
             });
         }
+        if(GetEnvironmentVariableW(L"LPDF_TAB_TRACE",nullptr,0)){
+            int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+            std::vector<fs::path> extra;
+            if(args){for(int i=3;i<count;++i)extra.emplace_back(args[i]);LocalFree(args);}
+            // Opt-in smoke test. Only operate on the synthetic files in this run's directory.
+            const auto sample=[](const fs::path& p){return p.parent_path()==fs::current_path()&&p.filename().wstring().starts_with(L"tab-sample-");};
+            if(GetEnvironmentVariableW(L"LPDF_TAB_MEMORY",nullptr,0)&&extra.size()==29&&sample(initial)&&std::all_of(extra.begin(),extra.end(),sample)){
+                wchar_t value[12]{};
+                const auto len=GetEnvironmentVariableW(L"LPDF_TAB_ROUNDS",value,12);
+                const int rounds=len&&len<12?std::clamp(_wtoi(value),1,5):1;
+                if(GetEnvironmentVariableW(L"LPDF_TAB_HIDE_SIDE",nullptr,0))sidebar_->Visible(false);
+                window_.SetInterval(rounds>1?.065f:.14f,[this,initial,rounds,round=1,files=std::move(extra),stage=0,step=0,due=0ull,ref=uint64_t{}]() mutable {
+                    const auto now=GetTickCount64();
+                    if(closing_||busy_||opening_||DialogActive()||now<due||!pendingOpen_.empty())return;
+                    if(stage==6){closing_=true;window_.Close();return;}
+                    if(stage!=5&&(!activeDocument_||!loaded_||info_.dirty||source_.parent_path()!=fs::current_path()||
+                       !source_.filename().wstring().starts_with(L"tab-sample-")))return;
+                    auto record=[&](const char* phase){
+                        const auto m=ProcessMemory();DWORD handles=0;GetProcessHandleCount(GetCurrentProcess(),&handles);
+                        const auto reference=FindDocument(ref);
+                        std::ofstream("tab-memory.csv",std::ios::app)<<phase<<","<<documents_.size()<<","<<m.privateMb<<","<<m.workingMb
+                            <<","<<handles<<","<<cacheIds_.size()<<","<<retiredWorkers_.size()<<","<<(reference&&reference->memoryReleased)
+                            <<","<<std::count_if(documents_.begin(),documents_.end(),[](const auto& d){return d->memoryReleased;})<<","<<round
+                            <<","<<sidebar_->Visible()<<","<<canvas_->AbsoluteBounds().w<<","<<canvas_->ActualZoom()<<"\n";
+                    };
+                    if(stage==0){
+                        const size_t n=documents_.size();
+                        if(n==1||n==10||n==20){
+                            record("opening");const size_t end=n==1?9:n+9;
+                            OpenFiles(std::vector<fs::path>(files.begin()+n-1,files.begin()+end));return;
+                        }
+                        if(n!=30)return;
+                        record("opened");stage=1;return;
+                    }
+                    if(stage==1){
+                        if(step<30){
+                            const auto id=documents_[step]->id;
+                            BeginTabProbe(canvas_,(round-1)*30+step+1);
+                            const auto start=std::chrono::steady_clock::now();ActivateDocument(id);
+                            if(activeDocument_&&activeDocument_->id==id){
+                                const auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count();
+                                std::ofstream("tab-switch.txt",std::ios::app)<<us<<"\n";++step;
+                            }
+                            return;
+                        }
+                        record("cycled");ref=documents_.front()->id;SetSplit(1,ref);stage=2;due=now+(rounds>1?1000:12000);return;
+                    }
+                    if(stage==2){
+                        if(!splitMode_||referenceId_!=ref||referenceInfo_.pages.empty())return;
+                        record("splitIdle");SetSplit(0);stage=3;return;
+                    }
+                    if(stage==3){
+                        if(documents_.size()>1){CloseDocument(activeDocument_->id);return;}
+                        stage=4;due=now+(rounds>1?250:2000);return;
+                    }
+                    if(!retiredWorkers_.empty())return;
+                    if(stage==4){
+                        record("oneLeft");stage=5;due=now+2000;CloseDocument(activeDocument_->id);return;
+                    }
+                    if(!documents_.empty()||activeDocument_)return;
+                    record("closed");
+                    if(round<rounds){
+                        ++round;stage=0;step=0;ref=0;due=now+400;
+                        Open(initial);return;
+                    }
+                    // Keep the process alive long enough to sample the zero-tab thread count.
+                    stage=6;due=now+450;
+                });
+            }else OpenFiles(std::move(extra));
+            if(GetEnvironmentVariableW(L"LPDF_TAB_CYCLE",nullptr,0)){
+                const bool stress=GetEnvironmentVariableW(L"LPDF_TAB_STRESS",nullptr,0)!=0;
+                window_.SetInterval(stress?.06f:.18f,[this,stress,step=0]() mutable {
+                    if(step>=(stress?500:100)||closing_||busy_||opening_||DialogActive()||documents_.size()!=(stress?20u:10u)||!activeDocument_)return;
+                    const auto id=documents_[step%documents_.size()]->id;
+                    if(id==activeDocument_->id&&step==0)return;
+                    BeginTabProbe(canvas_,step+1);
+                    const auto begin=std::chrono::steady_clock::now();ActivateDocument(id);
+                    if(!activeDocument_||activeDocument_->id!=id)return;
+                    const auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-begin).count();
+                    auto m=ProcessMemory();++step;
+                    std::ofstream("cycle.txt",std::ios::app)<<step<<" "<<id<<" "<<us<<" "<<m.privateMb<<" "<<m.workingMb<<" "<<GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<<" "<<GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)<<"\n";
+                });
+            }
+        }
         wchar_t dimensions[40]{};GetEnvironmentVariableW(L"LPDF_SMOKE_SIZE",dimensions,40);int width=0,height=0;
         if(swscanf_s(dimensions,L"%dx%d",&width,&height)==2&&width>=1050&&height>=720){
             auto hwnd=static_cast<HWND>(window_.NativeHandle());float scale=GetDpiForWindow(hwnd)/96.0f;
             SetWindowPos(hwnd,nullptr,0,0,static_cast<int>(width*scale),static_cast<int>(height*scale),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        }
+        // Optional reader benchmark: 12 distinct scales and a return to fit-page.
+        if(GetEnvironmentVariableW(L"LPDF_SHADOW_STRESS",nullptr,0)){
+            window_.SetTimeout(2.2f,[this]{
+                window_.SetInterval(.18f,[this,step=0]() mutable {
+                    if(step>12||!loaded_||busy_||closing_)return;
+                    if(step<12)canvas_->Zoom((.60f+.08f*step)/canvas_->ZoomValue());
+                    else{canvas_->FitPage();std::ofstream("zoom-finished.txt")<<step;}
+                    ++step;
+                });
+            });
         }
         window_.SetTimeout(3,[this,initial]{
             wchar_t value[8]{};GetEnvironmentVariableW(L"LPDF_SMOKE_MODE",value,8);int mode=std::clamp(_wtoi(value),0,3);
@@ -356,7 +473,11 @@ void Application::Build(){
     auto& menuArea=layers.Add<lg::ContextArea>();
     menus_.Attach(menuArea,[this,alive=alive_](std::function<void()> fn){window_.Dispatcher().Post([alive,fn=std::move(fn)]{if(alive->load())fn();});});
     auto& chrome=menuArea.Add<Column>();chrome.Spacing(0);
-    frame_=&chrome.Add<lg::WindowFrame>(window_);frame_->Title(L"LumenPDF").Icon(lg::Icon::Pdf02);if(!ui::AppIconImage().Empty())frame_->Icon(ui::AppIconImage());
+    frame_=&chrome.Add<lg::WindowFrame>(window_);
+    startup::Mark("frame-ready");
+    frame_->Title(L"LumenPDF").Icon(lg::Icon::Pdf02);
+    startup::Mark("caption");
+    if(!ui::AppIconImage().Empty())frame_->Icon(ui::AppIconImage());
     // 全窗提示：所有控件的 .ToolTip(text) 都由这一枚接管，画成 Caption 12px 的玻璃胶囊（替代窗口原生的黑色大提示）。
     chrome.Add<lg::Tooltip>().Track(window_);
     documentBar_=&frame_->Content().Add<ui::PassRow>();documentBar_->Spacing(6);documentBar_->AlignCross(CrossAlign::Center);documentBar_->Grow();documentBar_->Visible(false);
@@ -458,6 +579,8 @@ void Application::Build(){
     recentView_->request_info=[this](const fs::path& path,int64_t opened){
         auto post=window_.Dispatcher();auto alive=alive_;
         // 低优先级：只做存在性、大小与首页缩略图；用独立的 Document 和独立线程，不影响、不阻塞当前打开的文档。
+        if(!alive->load())return;
+        if(!thumbWorker_)thumbWorker_=std::make_shared<Worker>();
         thumbWorker_->Submit([this,post,alive,path,opened,previews=previewAbort_](Engine&){
             if(!alive->load())return;
             SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
@@ -479,10 +602,10 @@ void Application::Build(){
                         {std::lock_guard lock(previews->mutex);if(previews->stopped)return;previews->current=&preview;}
                         // 声明在 preview 之后：先注销再销毁预览文档。
                         struct Unregister{PreviewAbort& slot;~Unregister(){std::lock_guard lock(slot.mutex);slot.current=nullptr;}} unregister{*previews};
-                        preview.Open(path);
-                        const auto meta=preview.Info();info.pages=static_cast<int>(meta.pages.size());
-                        if(!meta.pages.empty()){
-                            const auto& first=meta.pages.front();
+                        preview.OpenForPreview(path);
+                        info.pages=preview.PageCountForPreview();
+                        if(info.pages>0){
+                            const auto first=preview.PreviewGeometry(0);
                             info.thumb=preview.Render(0,RecentThumbScale(first));
                         }
                         store({info.thumb,info.pages,false});
@@ -1122,6 +1245,7 @@ void Application::InsertDroppedFiles(std::vector<fs::path> files,int before){
         [this]{SetBusy(false);Alert(L"无法插入",L"拖入的 PDF 设有打开密码。请先单独打开并去除密码，再插入。");});
 }
 void Application::Refresh(DocumentInfo info,std::vector<Annotation> annotations,int p){
+    startup::Mark("refresh");
     info_=std::move(info);annotations_=std::move(annotations);page_=p;loaded_=!info_.pages.empty();
     {const float scale=GetDpiForWindow(static_cast<HWND>(window_.NativeHandle()))/96.0f;canvas_->DisplayScale(scale);thumbs_->DisplayScale(scale);}
     canvas_->DocumentPages(info_.pages,generation_->load());thumbs_->DocumentPages(info_.pages,generation_->load());
@@ -1137,8 +1261,8 @@ void Application::Refresh(DocumentInfo info,std::vector<Annotation> annotations,
     CheckRedactionMarks();
     // 每个文档首次出现表单时提示一次（延后，避免被任务完成提示覆盖）。
     const auto doc=activeDocument_?activeDocument_->id:0;
-    if(info_.hasForm&&formHinted_.insert(doc).second)window_.SetTimeout(.8f,[this]{
-        if(loaded_&&info_.hasForm&&!busy_)status_->Text(L"此文档包含可填写的表单：单击蓝色高亮区域填写，“更多 → 重置表单”可恢复默认值");});
+    if(doc&&info_.hasForm&&formHinted_.insert(doc).second)window_.SetTimeout(.8f,[this,doc]{
+        if(activeDocument_&&activeDocument_->id==doc&&loaded_&&info_.hasForm&&!busy_)status_->Text(L"此文档包含可填写的表单：单击蓝色高亮区域填写，“更多 → 重置表单”可恢复默认值");});
 }
 void Application::Guard(std::function<void()> action){
     if(textEditor_.Active()){FinishText(true,[this,action]{Guard(action);});return;}
@@ -1156,6 +1280,7 @@ void Application::Guard(std::function<void()> action){
     ShowDialog(std::move(dialog));
 }
 void Application::Open(const fs::path& path,std::wstring password){
+    startup::Mark("open");
     if(busy_||DialogActive()){OpenFiles({path});return;}
     if(textEditor_.Active()){FinishText(true,[this,path,password]{Open(path,password);});return;}
     CaptureDocument();
@@ -1275,40 +1400,90 @@ void Application::ReleaseTiles(){
 std::function<void(const std::wstring&)> Application::CacheIdentitySink(){
     const auto id=activeDocument_?activeDocument_->id:0;auto post=window_.Dispatcher();auto alive=alive_;
     return [this,id,post,alive](const std::wstring& identity){
-        post.Post([this,id,alive,identity]{if(alive->load()&&id){if(identity.empty())cacheIds_.erase(id);else cacheIds_[id]=identity;}});
+        post.Post([this,id,alive,identity]{if(alive->load()&&id&&FindDocument(id)){if(identity.empty())cacheIds_.erase(id);else cacheIds_[id]=identity;}});
     };
 }
 void Application::CheckIdle(){
     if(closing_||documents_.empty())return;
+    if(smoke_&&GetEnvironmentVariableW(L"LPDF_TAB_TRACE",nullptr,0)){
+        std::ofstream out("tab-trace.txt",std::ios::app);auto m=ProcessMemory();
+        out<<GetTickCount64()/1000<<" "<<documents_.size()<<" "<<m.privateMb<<" "<<m.workingMb<<" "<<GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<<" "<<GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)<<"\n";
+    }
     static const auto thresholds=IdleThresholds();
+    auto backgroundDelay=thresholds.second;
+    const bool custom=GetEnvironmentVariableW(L"LPDF_IDLE_RELEASE_SECONDS",nullptr,0)!=0;
+    const bool many=!custom&&documents_.size()>=12;
+    bool aboveBudget=false,criticalPressure=false;
+    std::vector<std::shared_ptr<DocumentSession>> cold;
+    if(documents_.size()>=2&&!custom){
+        MEMORYSTATUSEX state{};state.dwLength=sizeof(state);
+        const bool pressure=GlobalMemoryStatusEx(&state)&&(state.dwMemoryLoad>=85||state.ullAvailPhys<1024ull*1024*1024);
+        const auto usage=ProcessMemory();
+        criticalPressure=pressure||usage.privateMb>900||usage.workingMb>800;
+        aboveBudget=criticalPressure||usage.privateMb>600||usage.workingMb>480;
+        backgroundDelay=std::chrono::seconds(pressure?20:60);
+    }
     const auto now=std::chrono::steady_clock::now();
     const bool minimized=IsIconic(static_cast<HWND>(window_.NativeHandle()))!=0;
+    std::vector<std::shared_ptr<DocumentSession>> hot;
+    if((aboveBudget||many)&&!criticalPressure&&!minimized){
+        for(const auto& d:documents_){
+            if(d==activeDocument_||d->id==referenceId_||d->memoryReleased||d->idleJob)continue;
+            if(now<d->protectUntil||(many&&d->lastActivation!=std::chrono::steady_clock::time_point{}))hot.push_back(d);
+        }
+        std::sort(hot.begin(),hot.end(),[](const auto& a,const auto& b){return a->lastActivation>b->lastActivation;});
+        if(hot.size()>3)hot.resize(3);
+    }
     for(const auto& doc:documents_){
         const bool active=doc==activeDocument_;
-        if(!(minimized||!active||home_)){doc->idleSince={};doc->memoryReleased=false;continue;}
+        if((active&&!home_&&!minimized)||(splitMode_&&doc->id==referenceId_)){
+            doc->Wake();continue;
+        }
         if(doc->idleSince==std::chrono::steady_clock::time_point{})doc->idleSince=now;
-        if(doc->memoryReleased||now-doc->idleSince<(minimized?thresholds.first:thresholds.second))continue;
-        // 当前文档正在执行任务、打开、朗读或编辑文字时不打扰，下一轮再看。
-        if(active&&(busy_||opening_||aloud_.active||textEditor_.Active()))continue;
-        ReleaseIdle(doc,active);
+        if(doc->memoryReleased||doc->idleJob||doc->backupPending->load())continue;
+        const auto idle=now-doc->idleSince;
+        if(active){
+            if(idle>=(minimized?thresholds.first:thresholds.second)&&!busy_&&!opening_&&!aloud_.active&&!textEditor_.Active())
+                ReleaseIdle(doc,true);
+            continue;
+        }
+        if(idle<(minimized?thresholds.first:backgroundDelay)){
+            if(minimized||(!aboveBudget&&!many)||idle<std::chrono::seconds(aboveBudget?5:8))continue;
+            // Tab count alone must not accelerate reclamation of edited documents.
+            if(!aboveBudget&&(doc->info.dirty||doc->info.canUndo||doc->info.canRedo))continue;
+            if(std::find(hot.begin(),hot.end(),doc)!=hot.end())continue;
+        }
+        cold.push_back(doc);
     }
+    std::stable_sort(cold.begin(),cold.end(),[](const auto& a,const auto& b){return a->idleSince<b->idleSince;});
+    const size_t limit=custom?cold.size():(criticalPressure?8u:many?6u:3u);
+    for(size_t i=0;i<std::min(limit,cold.size());++i)ReleaseIdle(cold[i],false);
 }
 void Application::ReleaseIdle(const std::shared_ptr<DocumentSession>& doc,bool active){
     auto worker=active?worker_:doc->worker;if(!worker)return;
-    doc->memoryReleased=true;
+    if(doc->idleJob||doc->memoryReleased)return;
+    const auto token=doc->idleJob=std::make_shared<std::atomic_bool>(false);
     if(active){canvas_->ReleaseHiddenTiles();thumbs_->ReleaseHiddenTiles();}
     const auto id=doc->id;const auto title=active?name_->Text():doc->title;const auto before=ProcessMemory();
     auto post=window_.Dispatcher();auto alive=alive_;
     // 最低优先级：排在该文档所有正常工作之后。
-    worker->SubmitBackground([this,post,alive,id,title,before](Engine& e){
-        if(!alive->load()||!e.open)return;
-        Document::MemoryRelease result;
-        try{result=e.document.ReleaseMemory();}catch(...){return;}
-        _heapmin();   // 把空闲的堆块还给系统
-        post.Post([this,alive,id,title,before,result]{
-            if(!alive->load())return;
+    worker->SubmitBackground([this,post,alive,id,title,before,token](Engine& e){
+        if(!alive->load()||token->load())return;
+        Document::MemoryRelease result{};bool done=false;
+        try{if(e.open){result=e.document.ReleaseMemory();done=true;}}catch(...){/* retry at the next idle check */}
+        if(!alive->load()||token->load())return;
+        // Heap compaction is process-wide; avoid one simultaneous pass per worker.
+        static std::atomic<ULONGLONG> lastCompact{};
+        const auto now=GetTickCount64();auto last=lastCompact.load();
+        if(done&&now>last+1000&&lastCompact.compare_exchange_strong(last,now))_heapmin();
+        post.Post([this,alive,id,title,before,result,token,done]{
+            if(!alive->load()||token->load())return;
+            auto session=FindDocument(id);if(!session||session->idleJob!=token)return;
+            session->idleJob.reset();session->memoryReleased=done;
+            if(!done)return;
             // 当前文档：正文先行的补全记录作废，重画出的临时画面可以再次补全（见 CompletePageLater）。
             if(activeDocument_&&activeDocument_->id==id){completingGeneration_=0;completing_.clear();}
+            if(smoke_&&GetEnvironmentVariableW(L"LPDF_TAB_TRACE",nullptr,0))std::ofstream("tab-trace.txt",std::ios::app)<<"released "<<id<<"\n";
             const auto after=ProcessMemory();
             log::Info(L"空闲释放内存："+title+L"，显示列表 "+std::to_wstring(result.lists)+L"、页面 "+std::to_wstring(result.pages)+
                 (result.reopened?L"，已从内存副本重开":L"，有修改或撤销记录（保留已解析对象）")+
@@ -1319,17 +1494,19 @@ void Application::ReleaseIdle(const std::shared_ptr<DocumentSession>& doc,bool a
 void Application::ShowPlaceholder(bool switching){
     if(!loaded_||info_.dirty||!activeDocument_||page_<0||page_>=static_cast<int>(info_.pages.size()))return;
     const int page=page_;const auto id=activeDocument_->id;const auto tone=canvas_->Tone();const auto started=std::chrono::steady_clock::now();
-    const auto identity=cacheIds_.find(id);if(identity==cacheIds_.end()||identity->second.empty()||!cacheWorker_)return;
+    const auto identity=cacheIds_.find(id);if(identity==cacheIds_.end()||identity->second.empty()||!alive_->load())return;
+    if(!cacheWorker_)cacheWorker_=std::make_shared<Worker>();
     auto post=window_.Dispatcher();auto alive=alive_;
     // 在缓存线程上读盘、解码一张 PNG（几十毫秒），不经过引擎：此时 RequestVisible 已同步提交了首批图块，
     // 引擎可能正在画一块数秒的整页（批注极多），排在引擎队列里就要等它画完。未修改由上面的 info_.dirty 保证。
-    cacheWorker_->Submit([this,post,alive,page,id,tone,switching,started,key=thumbcache::Key(identity->second,L"view:"+std::to_wstring(page))](Engine&){
+    cacheWorker_->Submit([this,post,alive,page,id,tone,switching,started,epoch=generation_->load(),key=thumbcache::Key(identity->second,L"view:"+std::to_wstring(page))](Engine&){
         if(!alive->load())return;
         auto hit=thumbcache::Load(key);
         if(!hit||hit->bitmap.bgra.empty())return;
         auto bitmap=std::move(hit->bitmap);ApplyTone(tone,bitmap.bgra,bitmap.width,bitmap.height,bitmap.stride);
-        post.Post([this,alive,page,id,switching,started,bitmap=std::move(bitmap)]()mutable{
+        post.Post([this,alive,page,id,switching,started,tone,epoch,bitmap=std::move(bitmap)]()mutable{
             if(!alive->load()||!activeDocument_||activeDocument_->id!=id||!loaded_||info_.dirty)return;
+            if(page_!=page||generation_->load()!=epoch||canvas_->Tone()!=tone)return;
             canvas_->Placeholder(page,std::move(bitmap));
             if(!canvas_->HasPlaceholder(page))return;
             if(switching)log::Info(L"切换标签：占位图已显示，"+std::to_wstring(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count())+L" ms（第 "+std::to_wstring(page+1)+L" 页）");
@@ -1338,7 +1515,8 @@ void Application::ShowPlaceholder(bool switching){
     });
 }
 void Application::CachePreview(const fs::path& path,int page){
-    if(path.empty()||page<0||!thumbWorker_)return;
+    if(path.empty()||page<0||!alive_->load())return;
+    if(!thumbWorker_)thumbWorker_=std::make_shared<Worker>();
     auto alive=alive_;
     thumbWorker_->Submit([alive,path,page,previews=previewAbort_](Engine&){
         if(!alive->load())return;
@@ -1351,12 +1529,17 @@ void Application::CachePreview(const fs::path& path,int page){
             Document preview;
             {std::lock_guard lock(previews->mutex);if(previews->stopped)return;previews->current=&preview;}
             struct Unregister{PreviewAbort& slot;~Unregister(){std::lock_guard lock(slot.mutex);slot.current=nullptr;}} unregister{*previews};
-            preview.Open(path);
-            const auto meta=preview.Info();const int pages=static_cast<int>(meta.pages.size());
+            preview.OpenForPreview(path);
+            const int pages=preview.PageCountForPreview();
             if(page>=pages)return;
             Bitmap view,thumb;
-            if(needView){const auto& g=meta.pages[page];view=preview.Render(page,std::clamp(PreviewLongSide/std::max({1.0f,g.width,g.height}),.05f,4.0f));}
-            if(needRecent)thumb=preview.Render(0,RecentThumbScale(meta.pages.front()));
+            if(needView){const auto g=preview.PreviewGeometry(page);view=preview.Render(page,std::clamp(PreviewLongSide/std::max({1.0f,g.width,g.height}),.05f,4.0f));}
+            if(needRecent){
+                const auto first=preview.PreviewGeometry(0);const float scale=RecentThumbScale(first);
+                if(page==0&&needView&&first.width*scale<=360&&first.height*scale<=300&&preview.LargeImagePreview(0))
+                    thumb=PreviewThumbnail(view,int(std::ceil(first.width*scale)),int(std::ceil(first.height*scale)));
+                if(thumb.bgra.empty())thumb=preview.Render(0,scale);
+            }
             if(PdfIdentity(path)!=identity)return;   // 渲染期间文件被改写：不存
             if(needView)thumbcache::Store(viewKey,{view,pages,false});
             if(needRecent)thumbcache::Store(recentKey,{thumb,pages,false});
@@ -1415,7 +1598,9 @@ void Application::Wire(PdfCanvas* c){
     struct LayerCache {std::mutex mutex;uint64_t generation{};std::map<int,std::shared_ptr<std::vector<Annotation>>> pages;};
     auto layers=std::make_shared<LayerCache>();
     c->request_tile=[this,c,alive,post,generation,layers](TileRequest request){
-        auto job=[this,c,alive,post,generation,layers,request](Engine&e){
+        const bool tryPreview=c==canvas_&&firstPaintPending_&&request.key.page==page_&&request.key.textLayer&&
+            request.key.x>=0&&request.hiddenAnnotation==-1&&!c->HasPlaceholder(page_);
+        auto job=[this,c,alive,post,generation,layers,request,tryPreview](Engine&e){
             if(!alive->load()||generation->load()!=request.generation||(request.cancelled&&request.cancelled->load())||!e.open)return;
             try{
                 std::shared_ptr<std::vector<Annotation>> text;
@@ -1431,23 +1616,43 @@ void Application::Wire(PdfCanvas* c){
                 // 侧栏缩略图走磁盘缓存：仅当内存文档与磁盘上这一版文件一致（未修改）时读写；缓存的是上色调之前的位图。
                 const auto cacheKey=c==thumbs_&&request.hiddenAnnotation<0&&!e.cacheIdentity.empty()&&!e.document.Dirty()?thumbcache::Key(e.cacheIdentity,ThumbPurpose(request)):std::wstring{};
                 Bitmap bitmap;bool cached=false;
+                const bool fast=request.key.motionPreview&&e.document.LargeImagePreview(request.key.page);
                 if(!cacheKey.empty())if(auto hit=thumbcache::Load(cacheKey);hit&&!hit->bitmap.bgra.empty()){bitmap=std::move(hit->bitmap);cached=true;}
                 if(!cached){
-                    bitmap=e.document.Render(request.key.page,request.scale,request.clip,request.hiddenAnnotation,request.key.textLayer,false,&provisional);
+                    if(tryPreview&&e.document.DenseVectorPreview(request.key.page)){
+                        try{
+                            const auto g=e.document.PreviewGeometry(request.key.page);
+                            const float edge=std::max(g.width,g.height);
+                            if(edge>=64.f&&edge*request.scale>=960.f){
+                                auto low=e.document.Render(request.key.page,512.f/edge,{},-1,true,false,nullptr,false,request.cancelled);
+                                ApplyTone(request.tone,low.bgra,low.width,low.height,low.stride);
+                                post.Post([this,c,alive,generation,request,low=std::move(low)]()mutable{
+                                    if(!alive->load()||generation->load()!=request.generation||generation!=generation_||
+                                       !firstPaintPending_||page_!=request.key.page||info_.dirty||c->Tone()!=request.tone||
+                                       (request.cancelled&&request.cancelled->load())||c->HasPlaceholder(page_))return;
+                                    c->Placeholder(page_,std::move(low));
+                                    if(smoke_&&GetEnvironmentVariableW(L"LPDF_TAB_TRACE",nullptr,0))std::ofstream("tab-trace.txt",std::ios::app)<<"vector-preview "<<OpenElapsedMs()<<"\n";
+                                });
+                            }
+                        }catch(const Cancelled&){throw;}catch(const std::exception&){/* Full tile remains authoritative. */}
+                    }
+                    if(!alive->load()||generation->load()!=request.generation||(request.cancelled&&request.cancelled->load()))return;
+                    bitmap=e.document.Render(request.key.page,request.scale,request.clip,request.hiddenAnnotation,request.key.textLayer,false,&provisional,fast,request.cancelled);
                     // 正文先行的临时画面不存。
                     if(!cacheKey.empty()&&!provisional&&!(request.cancelled&&request.cancelled->load()))thumbcache::Store(cacheKey,{bitmap,0,false});
                 }
+                if(!alive->load()||generation->load()!=request.generation||(request.cancelled&&request.cancelled->load()))return;
                 ApplyTone(request.tone,bitmap.bgra,bitmap.width,bitmap.height,bitmap.stride);
                 if(request.cancelled&&request.cancelled->load())return;
-                post.Post([this,c,alive,generation,request,text,provisional,bitmap=std::move(bitmap)]()mutable{if(alive->load()){
+                post.Post([this,c,alive,generation,request,text,provisional,fast,bitmap=std::move(bitmap)]()mutable{if(alive->load()){
                     if(text)c->AcceptTextLayer(request.key.page,request.generation,*text);
-                    c->AcceptTile(request,std::move(bitmap),provisional);
+                    c->AcceptTile(request,std::move(bitmap),provisional,fast);
                     if(c==canvas_)FirstPaint(request.generation);
                     if(provisional)CompletePageLater(request.key.page,request.generation);
-                    if(c==canvas_&&firstPaintPending_&&loaded_&&generation->load()==request.generation){firstPaintPending_=false;const auto elapsed=OpenElapsedMs();log::Info(L"打开完成（首屏已显示）："+std::to_wstring(elapsed)+L" ms"+(provisional?L"（正文先行）":L""));
+                    if(c==canvas_&&firstPaintPending_&&loaded_&&generation->load()==request.generation){firstPaintPending_=false;startup::Mark("tile");const auto elapsed=OpenElapsedMs();log::Info(L"打开完成（首屏已显示）："+std::to_wstring(elapsed)+L" ms"+(provisional?L"（正文先行）":L""));
                         if(elapsed>500&&!info_.dirty)CachePreview(source_,page_);}
                 }});
-            }catch(const std::exception& ex){auto message=ErrorText(ex);post.Post([this,c,alive,request,generation,message]{if(alive->load()&&generation->load()==request.generation){c->FailTile(request.key);status_->Text(L"页面渲染失败："+message);}});}
+            }catch(const Cancelled&){return;}catch(const std::exception& ex){auto message=ErrorText(ex);post.Post([this,c,alive,request,generation,message]{if(alive->load()&&generation->load()==request.generation){c->FailTile(request.key);status_->Text(L"页面渲染失败："+message);}});}
         };
         // 主视图图块优先；侧栏缩略图排在最后（大图纸一张缩略图可达 1–2 s，不能挡在正文首屏前面）。
         auto enqueue=[this,c](std::function<void(Engine&)> job){
@@ -1456,7 +1661,8 @@ void Application::Wire(PdfCanvas* c){
         };
         // 侧栏缩略图先在缓存线程查磁盘缓存：命中直接显示，不占引擎；未命中再照常排队渲染（渲染后写入缓存）。
         const auto id=activeDocument_?cacheIds_.find(activeDocument_->id):cacheIds_.end();
-        if(c==thumbs_&&cacheWorker_&&request.hiddenAnnotation<0&&!info_.dirty&&id!=cacheIds_.end()&&!id->second.empty()){
+        if(c==thumbs_&&alive->load()&&request.hiddenAnnotation<0&&!info_.dirty&&id!=cacheIds_.end()&&!id->second.empty()){
+            if(!cacheWorker_)cacheWorker_=std::make_shared<Worker>();
             cacheWorker_->Submit([this,c,alive,post,request,job,enqueue,key=thumbcache::Key(id->second,ThumbPurpose(request))](Engine&){
                 if(!alive->load()||(request.cancelled&&request.cancelled->load()))return;
                 auto hit=thumbcache::Load(key);
@@ -1662,7 +1868,7 @@ void Application::Backup(){
     if(busy_)return;CaptureDocument();SaveReferencePosition();
     for(const auto& doc:documents_){if(!doc->info.dirty||doc->recovery.empty()||doc->backupPending->exchange(true))continue;
         const auto path=doc->recovery;auto pending=doc->backupPending;auto post=window_.Dispatcher();auto alive=alive_;
-        doc->worker->Submit([this,path,pending,post,alive](Engine& e){try{if(e.open&&e.document.Info().dirty)e.document.Snapshot(path);}catch(...){post.Post([this,alive]{if(alive->load())status_->Text(L"有文档自动备份失败，请及时保存各标签页。");});}pending->store(false);});
+        doc->worker->Submit([this,path,pending,post,alive](Engine& e){try{if(e.open&&e.document.Dirty())e.document.Snapshot(path);}catch(...){post.Post([this,alive]{if(alive->load())status_->Text(L"有文档自动备份失败，请及时保存各标签页。");});}pending->store(false);});
     }
 }
 void Application::Copy(int p,std::optional<Rect> selection){
@@ -2745,6 +2951,7 @@ void Application::RefreshRecent(){
 void Application::Home(bool show){
     if(textEditor_.Active()){FinishText(true,[this,show]{Home(show);});return;}
     if(!loaded_)show=true;
+    if(!show&&activeDocument_)activeDocument_->Wake();
     if(mode_==3)Mode(0);home_=show;
     if(show){SavePosition();positions_.Save();recent_.Reload();RefreshRecent();recentView_->Focus();}
     SetBusy(busy_);
@@ -2849,7 +3056,7 @@ void Application::Present(bool on){
     if(on){
         if(!loaded_||busy_||home_||mode_==3||DialogActive())return;
         if(textEditor_.Active()){FinishText(true,[this]{Present(true);});return;}
-        presentState_={fullScreen_,splitMode_,referenceId_,sidebar_->Visible(),previewBar_->Visible()};
+        presentState_={fullScreen_,splitMode_,referenceId_,splitMode_?sidebarBeforeSplit_:sidebar_->Visible(),previewBar_->Visible()};
         if(splitMode_)SetSplit(0);
         if(mode_!=0)Mode(0);
         ChooseTool(Tool::Select);SetHand(false);autoScroll_=false;presenting_=true;

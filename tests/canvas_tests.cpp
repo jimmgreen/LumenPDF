@@ -1,9 +1,15 @@
 #include "app/canvas.h"
+#include "app/worker.h"
+#include <future>
 #include "core/annotation_geometry.h"
 #include <lg/Window.h>
+#include <lg/runtime/Tree.h>
+#include <lg/GlassHost.h>
+#include <d3d11.h>
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 namespace lpdf {
@@ -11,6 +17,184 @@ static int canvasAssertions=0;
 static void Check(bool value,const char* what){++canvasAssertions;if(!value)throw std::runtime_error(what);}
 struct CanvasTestAccess{
 static void Run(){
+    {
+        Worker empty;empty.Stop();empty.Stop();
+        Check(empty.Finished(),"never-started worker did not stop");
+        for(int kind=0;kind<3;++kind){
+            std::promise<std::thread::id> first,second;
+            auto a=first.get_future(),b=second.get_future();Worker worker;
+            auto init=[&](Engine&){first.set_value(std::this_thread::get_id());};
+            if(!kind)worker.Submit(init);else if(kind==1)worker.SubmitDeferred(init);else worker.SubmitBackground(init);
+            Check(a.wait_for(std::chrono::seconds(5))==std::future_status::ready,"lazy worker first job timed out");
+            worker.Submit([&](Engine&){second.set_value(std::this_thread::get_id());});
+            Check(b.wait_for(std::chrono::seconds(5))==std::future_status::ready&&a.get()==b.get(),"engine thread changed");
+            worker.Stop();Check(worker.WaitFinished(std::chrono::seconds(5)),"worker did not retire");
+        }
+    }
+    if(GetEnvironmentVariableW(L"LPDF_CANVAS_BENCH",nullptr,0)){
+        PdfCanvas perf;
+        perf.DocumentPages(std::vector<PageInfo>(10000,{595,842,0,0}),1);
+        perf.Arrange({0,0,1440,900});
+        using Clock=std::chrono::steady_clock;
+        std::vector<double> samples;
+        for(int round=0;round<11;++round){
+            const auto start=Clock::now();
+            for(int i=0;i<100;++i)perf.LayoutPages();
+            samples.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count()/100);
+        }
+        std::sort(samples.begin(),samples.end());
+        perf.request_tile=[](TileRequest){};
+        perf.Spread(true,true);perf.Paged(true);
+        std::vector<double> jumps;
+        double checksum=0;
+        for(int round=0;round<11;++round){
+            const auto start=Clock::now();
+            for(int i=0;i<200;++i){
+                perf.GoTo((i*137+round*31)%10000);
+                checksum+=perf.scroll_;
+            }
+            jumps.push_back(std::chrono::duration<double,std::micro>(Clock::now()-start).count()/200);
+        }
+        std::sort(jumps.begin(),jumps.end());
+        std::cout<<"spread_10k_jump_median_us="<<jumps[5]<<" checksum="<<static_cast<uint64_t>(checksum)<<std::endl;
+        // Metadata only: estimate retained BGRA payload without allocating GPU resources.
+        perf.visible_={0};perf.tiles_.clear();perf.wanted_.clear();
+        for(int i=0;i<48;++i){
+            TileKey key{0,100+i,0,0};
+            perf.tiles_[key].pixels=Bitmap{768,768,3072,{}};
+            if(i>=44)perf.wanted_.insert(key);
+        }
+        perf.TrimTiles();
+        std::cout<<"layout_10k_median_us="<<samples[5]<<" retained_tiles="<<perf.tiles_.size()
+                 <<" estimated_MiB="<<perf.tiles_.size()*2.25<<std::endl;
+    }
+    {
+        lg::rt::Tree tree;tree.SetClientSize({1000,700});
+        auto& canvas=tree.EmplaceRoot<PdfCanvas>();
+        canvas.DocumentPages({{595,842,0,0},{595,842,0,0}},1);
+        tree.Layout();tree.TakeDirty();
+        canvas.OnMouseMove({480,350},0);canvas.OnMouseMove({481,349},0);
+        Check(!tree.HasDirty(),"blank hover repainted canvas");
+        canvas.OnMouseMove({995,350},0);
+        Check(tree.HasDirty()&&canvas.scrollbar_hover_,"scrollbar hover not redrawn");
+        tree.TakeDirty();canvas.OnMouseMove({500,350},0);
+        Check(tree.HasDirty()&&!canvas.scrollbar_hover_,"scrollbar hover not cleared");
+        tree.TakeDirty();canvas.hover_link_=0;canvas.hover_link_page_=0;
+        int exits=0;canvas.link_hover=[&](const Link* link){if(!link)++exits;};
+        canvas.OnMouseMove({500,350},0);
+        Check(tree.HasDirty()&&exits==1,"link exit lost");
+        tree.TakeDirty();canvas.hover_annotation_=7;canvas.OnMouseMove({500,350},0);
+        Check(tree.HasDirty()&&canvas.hover_annotation_<0,"annotation hover stale");
+        tree.TakeDirty();canvas.hover_field_=7;canvas.hover_field_page_=0;canvas.OnMouseMove({500,350},0);
+        Check(tree.HasDirty()&&canvas.hover_field_<0,"field hover stale");
+    }
+    {
+        lg::rt::Tree tree;tree.SetClientSize({800,600});
+        auto& glass=tree.EmplaceRoot<lg::GlassHost>();glass.BackdropPointer(true);
+        tree.Layout();tree.MouseMove({20,40},0);tree.TakeDirty();
+        glass.DeferSpotlight(true);tree.MouseMove({123,155},0);tree.MouseMove({432,234},0);
+        Check(glass.SpotlightInside()&&glass.MouseLocal().x==432,"lost last pointer position");
+        Check(!tree.HasDirty(),"deferred spotlight invalidated tree");
+        glass.DeferSpotlight(false);Check(tree.HasDirty(),"no redraw on resume");
+        tree.TakeDirty();glass.DeferSpotlight(false);Check(!tree.HasDirty(),"duplicate resume redraw");
+        tree.MouseMove({101,103},0);Check(tree.HasDirty(),"spotlight stayed paused");
+    }
+    {
+        PdfCanvas dirty;dirty.request_tile=[](TileRequest){};
+        dirty.DocumentPages({{595,842,0,0},{842,595,0,0}},1);
+        dirty.Arrange({20,30,1800,900});dirty.FitPage();dirty.visible_={0};
+        const float narrow=dirty.ScrollDirtyLeft();
+        Check(narrow>0&&narrow<dirty.layout_[0].rect.x-45,"lost shadow margin");
+        dirty.visible_={0,1};
+        Check(dirty.ScrollDirtyLeft()<narrow,"wide page must expand dirty area");
+        dirty.lens_on_=true;Check(dirty.ScrollDirtyLeft()==0,"lens needs full repaint");dirty.lens_on_=false;
+        dirty.dragging_=true;Check(dirty.ScrollDirtyLeft()==0,"drag needs full repaint");dirty.dragging_=false;
+        dirty.spread_=true;Check(dirty.ScrollDirtyLeft()==0,"spread needs full repaint");dirty.spread_=false;
+        dirty.visible_.clear();Check(dirty.ScrollDirtyLeft()==0,"empty layout must not leave stale pixels");
+    }
+    {
+        PdfCanvas book;book.request_tile=[](TileRequest){};
+        book.DocumentPages({{595,842,0,0},{595,400,0,0},{595,842,0,0},
+                            {595,842,0,0},{595,400,0,0},{595,842,0,0}},1);
+        book.Arrange({0,0,1200,900});book.Paged(true);book.GoTo(2);
+        Check(book.visible_==std::vector<int>{2},"single-page range leaked a neighbor");
+        book.Spread(true,true);book.GoTo(0);
+        Check(book.visible_==std::vector<int>{0},"cover not isolated");
+        Check(!book.FlipRow(-1,true),"moved before cover");
+        Check(book.FlipRow(1,true)&&book.visible_==std::vector<int>{1,2},"first mixed-size spread");
+        const auto y=book.scroll_;book.GoTo(2);
+        Check(book.scroll_==y,"different offsets for the same row");
+        Check(book.FlipRow(1,true)&&book.visible_==std::vector<int>{3,4},"second mixed-size spread");
+        Check(book.FlipRow(1,true)&&book.visible_==std::vector<int>{5},"single trailing page");
+        Check(!book.FlipRow(1,true),"moved beyond trailing page");
+        book.Spread(true,false);book.GoTo(1);
+        Check(book.visible_==std::vector<int>{0,1},"first spread without cover");
+    }
+    {
+        // Exercise the upload boundary with real WARP bitmaps, not synthetic pointers.
+        using Microsoft::WRL::ComPtr;
+        auto require=[](HRESULT hr){if(FAILED(hr))throw std::runtime_error("WARP device setup failed");};
+        ComPtr<ID3D11Device> d3d;
+        require(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr,0,D3D11_SDK_VERSION,&d3d,nullptr,nullptr));
+        ComPtr<IDXGIDevice> dxgi;require(d3d.As(&dxgi));
+        ComPtr<ID2D1Device> device;require(D2D1CreateDevice(dxgi.Get(),nullptr,&device));
+        ComPtr<ID2D1DeviceContext> context;require(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&context));
+        ComPtr<ID2D1DeviceContext2> dc;require(context.As(&dc));
+        lg::Painter painter;painter.BeginFrame(dc.Get(),1.f);
+        PdfCanvas large;large.DocumentPages({{595,842,0,0}},9);large.Arrange({0,0,3840,2160});
+        TileKey current{0,int(std::lround(large.TileScale(0)*100)),0,0,-1,9,true};
+        auto old=current,nearby=current,hidden=current;old.scale+=10;nearby.x=1;hidden.scale+=10;hidden.hidden=3;
+        large.wanted_.insert(current);
+        for(auto k:{current,old,nearby,hidden})large.tiles_[k].pixels=Bitmap{1,1,4,{1,2,3,255}};
+        auto prepare=[&]{large.uploads_pending_=true;large.Prepare(painter);};
+        large.tiles_[current].provisional=true;prepare();
+        Check(large.tiles_.at(current).bitmap.Get()!=nullptr,"real tile not uploaded");
+        Check(large.tiles_.contains(old),"lost fallback during provisional upload");
+        large.tiles_[current].provisional=false;large.lens_on_=true;prepare();
+        Check(large.tiles_.contains(old),"lost fallback during magnification");
+        large.lens_on_=false;auto missing=current;missing.y=1;large.wanted_.insert(missing);prepare();
+        Check(large.tiles_.contains(old),"lost fallback before final tile");
+        large.wanted_.erase(missing);prepare();
+        Check(!large.tiles_.contains(old),"obsolete zoom level retained");
+        Check(large.tiles_.contains(current)&&large.tiles_.contains(nearby),"current zoom tiles evicted");
+        Check(large.tiles_.contains(hidden),"annotation preview evicted");
+        Check(painter.EndFrame(),"unbalanced test painter");
+    }
+    {
+        PdfCanvas cache;
+        cache.Arrange({0,0,1280,720});cache.visible_={0};
+        for(int i=0;i<24;++i){
+            TileKey key{0,100,i,0};
+            cache.tiles_[key].pixels=Bitmap{768,768,3072,{}};
+            if(i<4)cache.wanted_.insert(key);
+        }
+        cache.TrimTiles();
+        Check(cache.tiles_.size()<=14,"stale tiles exceed small viewport budget");
+        for(const auto& key:cache.wanted_)Check(cache.tiles_.contains(key),"wanted tile evicted");
+        for(int i=0;i<24;++i){
+            TileKey key{0,100,i,0};cache.wanted_.insert(key);
+            cache.tiles_[key].pixels=Bitmap{768,768,3072,{}};
+        }
+        cache.TrimTiles();Check(cache.tiles_.size()==24,"soft budget discarded current tiles");
+        cache.wanted_.clear();
+        for(auto& entry:cache.tiles_)entry.second.pixels=Bitmap{64,64,256,{}};
+        cache.TrimTiles();Check(cache.tiles_.size()==24,"unnecessary small tile eviction");
+    }
+    {
+        PdfCanvas motion;std::vector<TileRequest> requests;
+        motion.request_tile=[&](TileRequest r){requests.push_back(r);};
+        motion.DocumentPages({{800,1000,0,0}},42);motion.Arrange({0,0,900,700});
+        motion.TouchMotion();motion.ZoomTo(4.f);
+        auto fast=std::find_if(requests.begin(),requests.end(),[](const TileRequest& r){return r.key.motionPreview&&!r.cancelled->load();});
+        Check(fast!=requests.end(),"no moving scan request");auto preview=*fast;
+        motion.AcceptTile(preview,Bitmap{1,1,4,{1,2,3,255}},false,true);
+        motion.refineAt_=1;motion.OnAnimate(.016f);
+        auto full=preview.key;full.motionPreview=false;
+        Check(motion.pending_.contains(full)&&motion.tiles_.contains(preview.key),"missing HQ or fallback during handoff");
+        Check(!motion.wanted_.contains(preview.key),"preview survived as final target");
+        motion.TouchMotion();motion.RequestVisible();Check(motion.pending_.contains(full),"motion cancelled existing HQ");
+    }
     PdfCanvas canvas;
     canvas.request_tile=[](TileRequest){};
     canvas.DocumentPages(std::vector<PageInfo>(1000,{595,842,0,0}),1);
@@ -250,7 +434,7 @@ static void Run(){
     reader.GoTo(19);reader.OnKey(VK_NEXT);Check(reader.current_page_==19,"page flip passed the last page");
     // 瓦片优先级：屏幕内的瓦片先于预取边距提交。
     reader.ActualSize();reader.Zoom(3);order.clear();reader.tiles_.clear();
-    for(auto& [key,token]:reader.pending_){(void)key;token->store(true);}reader.pending_.clear();reader.RequestVisible();
+    for(auto& [key,token]:reader.pending_){(void)key;token->Cancel();}reader.pending_.clear();reader.RequestVisible();
     Check(order.size()>1,"zoomed page produced too few tiles");
     auto onScreen=[&](const TileRequest& t){const auto r=reader.ScreenRect(t.key.page,t.clip);return r.Bottom()>=reader.absolute_.y&&r.y<=reader.absolute_.Bottom();};
     bool sawOff=false,ordered=true;for(const auto& t:order){if(!onScreen(t))sawOff=true;else if(sawOff)ordered=false;}

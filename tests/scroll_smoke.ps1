@@ -1,4 +1,4 @@
-﻿param([string]$Exe="$PSScriptRoot/../build/app/LumenPDF.exe")
+param([string]$Exe="$PSScriptRoot/../build/app/LumenPDF.exe")
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
 Add-Type @"
@@ -16,7 +16,7 @@ public class ScrollNative {
 [void][ScrollNative]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $env:LPDF_SMOKE_SIZE='1050x720';$env:LPDF_SMOKE_MODE='0'
 $source=Join-Path $PSScriptRoot '../build/app/test-output/长文档100页.pdf'
-$p=Start-Process $Exe -ArgumentList @('--smoke',([char]34+$source+[char]34)) -WindowStyle Hidden -PassThru
+$p=Start-Process $Exe -ArgumentList @('--smoke',([char]34+$source+[char]34)) -WindowStyle Normal -PassThru
 try {
  Start-Sleep -Seconds 5
  $p.Refresh()
@@ -31,8 +31,9 @@ try {
  }
  Start-Sleep -Milliseconds 900
  $labels=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
- $page=@($labels | ForEach-Object {$_.Current.Name} | Where-Object {$_ -match '^\d+ / 100$'})[-1]
- if(!$page -or $page -eq '1 / 100'){throw "Wheel did not advance long PDF: $page"}
+ $field=$labels | Where-Object {$_.Current.Name -like "当前页码*"} | Select-Object -First 1
+ $page=$field.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty)+" / 100"
+ if($page -notmatch '^\d+ / 100$' -or $page -eq '1 / 100' -or '/ 100' -notin ($labels | ForEach-Object {$_.Current.Name})){throw "Wheel did not advance long PDF: $page"}
  "PASS native wheel: $page"
  $point=New-Object ScrollNative+P
  $point.x=[int]($r.Right-12);$point.y=[int]($r.Bottom-8)
@@ -42,12 +43,14 @@ try {
  [void][ScrollNative]::PostMessage($p.MainWindowHandle,0x202,[IntPtr]::Zero,$coords)
  Start-Sleep -Milliseconds 1200
  $labels=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
- $page=@($labels | ForEach-Object {$_.Current.Name} | Where-Object {$_ -match '^\d+ / 100$'})[-1]
+ $field=$labels | Where-Object {$_.Current.Name -like "当前页码*"} | Select-Object -First 1
+ $page=$field.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty)+" / 100"
  if($page -ne '100 / 100'){throw "Scrollbar did not reach end: $page"}
  $rect=New-Object ScrollNative+R;[void][ScrollNative]::GetWindowRect($p.MainWindowHandle,[ref]$rect)
  $bitmap=New-Object System.Drawing.Bitmap(($rect.right-$rect.left),($rect.bottom-$rect.top))
  $g=[System.Drawing.Graphics]::FromImage($bitmap);$dc=$g.GetHdc()
  [void][ScrollNative]::PrintWindow($p.MainWindowHandle,$dc,2);$g.ReleaseHdc($dc)
+ [void][IO.Directory]::CreateDirectory("$PSScriptRoot/../build/ui-interactions")
  $bitmap.Save("$PSScriptRoot/../build/ui-interactions/long-document-end.png");$g.Dispose();$bitmap.Dispose()
  "PASS native scrollbar: $page"
  [void][ScrollNative]::PostMessage($p.MainWindowHandle,0x10,[IntPtr]::Zero,[IntPtr]::Zero)

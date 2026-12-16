@@ -16,9 +16,10 @@ struct TileKey {
     int hidden{-1};          // 渲染时隐藏的批注 id（-1 为不隐藏）
     uint64_t generation{};   // 文档版本；旧版本瓦片在新瓦片到达前继续作为底图
     bool textLayer{};
+    bool motionPreview{};
     auto operator<=>(const TileKey&) const = default;
 };
-struct TileRequest { TileKey key; float scale{}; Rect clip; uint64_t generation{}; Cancel cancelled; int hiddenAnnotation{-1}; PageTone tone{PageTone::Normal}; };
+struct TileRequest { TileKey key; float scale{}; Rect clip; uint64_t generation{}; RenderCancelToken cancelled; int hiddenAnnotation{-1}; PageTone tone{PageTone::Normal}; };
 // 拖动预览：请求单个批注的外观位图。from/type 记录发起时的原始几何，避免落下后本地乐观更新造成偏移。
 struct SpriteRequest { int page{-1}, id{-1}; float scale{}; uint64_t generation{}; Rect from; Tool type{}; };
 // fromStart / toEnd：跨页选择的整页端点；snap：1 双击选词、2 三击选段（引擎先吸附，再按吸附后的起止点取高亮）。
@@ -44,7 +45,7 @@ public:
     std::function<void(HighlightRequest)> request_highlight;
     std::function<void(int,int)> delete_annotation;
     // provisional：正文先行的临时画面（批注稍后补上），不能据此撤掉占位图。
-    void AcceptTile(TileRequest request,Bitmap bitmap,bool provisional=false);
+    void AcceptTile(TileRequest request,Bitmap bitmap,bool provisional=false,bool fast=false);
     void FailTile(TileKey key);
     // 秒开占位图：缓存的整页预览盖在该页上，直到本页当前版本的瓦片全部到齐且都不是临时画面为止；
     // 布局、色调、瓦片重置或页面重排时一并丢弃。文档被编辑时由调用方 DropPlaceholders()。
@@ -266,7 +267,8 @@ private:
     int PageHandle(int screenHandle)const;       // 屏幕上的控制点序号 → 页面坐标系中的序号
     lg::Rect ScreenRect(int,Rect)const;
     void Scroll(float,bool smooth=true);
-    void UpdateViewport();
+    void UpdateViewport(bool verticalStep=false);
+    float ScrollDirtyLeft()const;
     lg::Rect ScrollThumb()const;
     int HandleAt(const Annotation&,lg::Point)const;
     void PlaceEditor();
@@ -365,12 +367,15 @@ private:
     Tool tool_{Tool::Select};
     std::vector<PageInfo> pages_;
     std::vector<Layout> layout_;
+    bool uploads_pending_{};
     std::map<TileKey,Tile> tiles_;
-    std::map<TileKey,Cancel> pending_;
+    std::map<TileKey,RenderCancelToken> pending_;
     std::set<TileKey> wanted_;
     std::vector<int> visible_,selected_pages_;
     std::vector<Annotation> annotations_;
     int annotations_page_{-1},selected_annotation_{-1},current_page_{};
+    uint64_t refineAt_{};
+    void TouchMotion();
     float horizontal_{},content_width_{},scroll_{},target_scroll_{},content_height_{},zoom_{1},dpi_{1};
     uint64_t generation_{};
     void* device_{};

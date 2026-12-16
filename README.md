@@ -37,11 +37,11 @@ C++20 · [MuPDF 1.28.4](https://mupdf.com) · [LiquidGlassUI](https://github.com
 | `LumenPDF-<版本>-portable-x64.zip` | 便携版：解压即用，整个文件夹可随意移动 |
 | `SHA256SUMS` | 安装包的 SHA-256 校验值 |
 
-**国内下载慢？** 在 GitHub 下载地址前加上加速镜像前缀即可，例如 v0.5.1 安装版：
+**国内下载慢？** 在 GitHub 下载地址前加上加速镜像前缀即可，例如 v0.5.2 安装版：
 
 ```
-https://gh-proxy.com/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.1/LumenPDF-0.5.1-setup.exe
-https://ghfast.top/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.1/LumenPDF-0.5.1-setup.exe
+https://gh-proxy.com/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.2/LumenPDF-0.5.2-setup.exe
+https://ghfast.top/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.2/LumenPDF-0.5.2-setup.exe
 ```
 
 这些镜像是第三方公益服务，可用性随时可能变化；下载后可用 `SHA256SUMS` 核对（PowerShell：`Get-FileHash <文件>`）。

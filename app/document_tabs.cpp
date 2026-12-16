@@ -22,6 +22,27 @@ void CopyText(HWND owner,const std::wstring& text){
 std::shared_ptr<Application::DocumentSession> Application::FindDocument(uint64_t id)const{
     for(const auto& doc:documents_)if(doc->id==id)return doc;return {};
 }
+// Shed only evictable MuPDF resources. The document, display lists, undo journal and
+// worker remain on their owning thread. Deep idle release is managed by CheckIdle().
+void Application::TrimColdStores(){
+    if(documents_.size()<12)return;
+    std::vector<DocumentSession*> candidates;
+    for(const auto& d:documents_){
+        if(d==activeDocument_||d->id==referenceId_||!d->worker||d->idleJob||d->memoryReleased)continue;
+        if(d->info.dirty||d->info.canUndo||d->info.canRedo||d->backupPending->load())continue;
+        candidates.push_back(d.get());
+    }
+    std::sort(candidates.begin(),candidates.end(),[](auto* a,auto* b){return a->idleSince>b->idleSince;});
+    const auto now=std::chrono::steady_clock::now();
+    for(size_t i=6;i<candidates.size();++i){
+        auto& d=*candidates[i];
+        if(d.trimJob||now<d.protectUntil)continue;
+        auto token=d.trimJob=std::make_shared<std::atomic_bool>(false);
+        d.worker->SubmitBackground([token](Engine& e){
+            if(e.open&&!token->load()&&!e.document.Dirty())e.document.TrimStore();
+        });
+    }
+}
 void Application::CaptureDocument(){
     canvas_->DropPlaceholders();   // 占位图属于当前文档的画面，切走即丢弃
     if(!activeDocument_)return;auto& s=*activeDocument_;
@@ -36,11 +57,13 @@ bool Application::BeginDocument(){
     if(activeDocument_&&!loaded_)return true;
     if(documents_.size()>=64){Fail(L"最多同时打开 64 个标签页，请先关闭部分文件。");return false;}
     SavePosition();CaptureDocument();SaveReferencePosition();
+    if(activeDocument_)activeDocument_->idleSince=std::chrono::steady_clock::now();
     if(searchCancel_)searchCancel_->store(true);autoScroll_=false;++*generation_;
     switchingDocuments_=true;canvas_->DocumentPages({},generation_->load());thumbs_->DocumentPages({},generation_->load());
     auto s=std::make_shared<DocumentSession>();s->id=nextDocumentId_++;s->returnTo=activeDocument_?activeDocument_->id:0;s->worker=activeDocument_?std::make_shared<Worker>():worker_;s->title=L"新标签页";
     if(!recoveryRoot_.empty())s->recovery=UniquePath(recoveryRoot_,L".pdf");
     documents_.push_back(s);activeDocument_=s;worker_=s->worker;
+    TrimColdStores();
     info_={};annotations_.clear();source_.clear();recoveryFile_=s->recovery;restoredFile_.clear();preview_.reset();previewFiles_=0;
     page_=0;annotation_=-1;hit_=-1;loaded_=false;home_=false;pendingSelect_.reset();back_.clear();forward_.clear();hits_.clear();lastQuery_.clear();search_->Text(L"");
     annotRows_.clear();allAnnotRows_.clear();annotList_->ItemCount(0,false);annotRowsGeneration_=~uint64_t{};annotRowsLoading_=false;
@@ -67,15 +90,26 @@ void Application::ActivateDocument(uint64_t id){
     switchingDocuments_=true;
     // Never reuse even identical-size page tiles/text across different documents.
     canvas_->DocumentPages({},generation_->load());thumbs_->DocumentPages({},generation_->load());
-    activeDocument_=target;worker_=target->worker;const auto s=*target;
+    const auto activated=std::chrono::steady_clock::now();
+    if(target->lastActivation!=std::chrono::steady_clock::time_point{}&&activated-target->lastActivation<std::chrono::seconds(10))
+        target->protectUntil=activated+std::chrono::seconds(20);
+    target->lastActivation=activated;
+    if(activeDocument_)activeDocument_->idleSince=activated;
+    target->Wake();
+    activeDocument_=target;worker_=target->worker;auto s=*target;
+    if(previous)TrimColdStores();
+    // Do not start rendering an intermediate zoom/layout while restoring this tab.
+    std::optional<HoldTiles> batch;
+    if(!holdTiles_&&!splitMode_)batch.emplace(*this);
     source_=s.source;recoveryFile_=s.recovery;restoredFile_=s.restored;preview_=s.preview;previewFiles_=s.previewFiles;
-    annotation_=s.annotation;page_=s.page;name_->Text(s.title);back_=s.back;forward_=s.forward;pendingSelect_.reset();linkStatus_.clear();
+    annotation_=s.annotation;page_=s.page;name_->Text(s.title);back_=std::move(s.back);forward_=std::move(s.forward);pendingSelect_.reset();linkStatus_.clear();
     annotRows_.clear();allAnnotRows_.clear();annotList_->ItemCount(0,false);annotRowsGeneration_=~uint64_t{};annotRowsLoading_=false;
-    home_=false;Refresh(s.info,s.annotations,s.page);Mode(s.mode);ApplyLayout(s.layout,false);canvas_->HideAnnotations(s.hideAnnotations);thumbs_->HideAnnotations(s.hideAnnotations);canvas_->HandTool(s.hand);
-    search_->Text(s.query);lastQuery_=s.lastQuery;hits_=s.hits;hit_=s.hit;searchOptions_=s.searchOptions;searchResults_->ItemCount(hits_.size(),false);canvas_->SearchResults(hits_,hit_,false);SyncSearchButtons();
+    home_=false;Refresh(std::move(s.info),std::move(s.annotations),s.page);Mode(s.mode);ApplyLayout(s.layout,false);canvas_->HideAnnotations(s.hideAnnotations);thumbs_->HideAnnotations(s.hideAnnotations);canvas_->HandTool(s.hand);
+    search_->Text(s.query);lastQuery_=s.lastQuery;hits_=std::move(s.hits);hit_=s.hit;searchOptions_=s.searchOptions;searchResults_->ItemCount(hits_.size(),false);canvas_->SearchResults(hits_,hit_,false);SyncSearchButtons();
     hitLabel_->Text(hits_.empty()?L"":std::to_wstring(hits_.size())+L" 处");
     sideTabs_->SelectedIndex(s.side);SidePanel(s.side);canvas_->RestoreView(s.view);thumbs_->GoTo(s.page);ShowPageNumber(s.page);
     syncingTabs_=true;documentTabs_->SelectedId(std::to_wstring(id));syncingTabs_=false;
+    batch.reset();
     switchingDocuments_=false;Page(s.page,false);SetBusy(false,ContextHint());UpdateTitle();ShowPlaceholder(true);if(splitMode_)LoadReference();
 }
 void Application::CycleDocument(int direction){
@@ -110,6 +144,7 @@ void Application::DropDocument(uint64_t id){
     if(active)EndOpening();
     if(active){SavePosition();CaptureDocument();if(searchCancel_)searchCancel_->store(true);++*generation_;switchingDocuments_=true;canvas_->DocumentPages({},generation_->load());thumbs_->DocumentPages({},generation_->load());switchingDocuments_=false;activeDocument_.reset();}
     if(referenceId_==id){SaveReferencePosition();referenceId_=0;++*referenceGeneration_;referenceCanvas_->DocumentPages({},referenceGeneration_->load());}
+    doc->Wake();cacheIds_.erase(id);formHinted_.erase(id);
     doc->worker->Stop();retiredWorkers_.push_back({doc->worker,doc->recovery});
     documents_.erase(std::remove(documents_.begin(),documents_.end(),doc),documents_.end());
     syncingTabs_=true;documentTabs_->CloseTab(std::to_wstring(id));syncingTabs_=false;
@@ -158,6 +193,9 @@ void Application::SetSplit(int mode,uint64_t reference){
         }
         if(!referenceId_)return;
     }
+    // Switching between horizontal and vertical split must not replace the original preference.
+    if(!splitMode_&&mode)sidebarBeforeSplit_=sidebar_->Visible();
+    if(splitMode_&&!mode&&!readingMode_&&!presenting_)sidebar_->Visible(sidebarBeforeSplit_);
     splitMode_=mode;splitBody_->LayoutMode(mode);referencePane_->Visible(mode!=0);primaryCaption_->Visible(mode!=0);
     if(mode){sidebar_->Visible(false);home_=false;if(mode_==3)Mode(0);LoadReference();}
     else{++*referenceGeneration_;referenceCanvas_->DocumentPages({},referenceGeneration_->load());referenceInfo_={};referenceId_=0;}
@@ -178,6 +216,7 @@ void Application::ChooseReference(){
 }
 void Application::LoadReference(bool preserve){
     if(!splitMode_)return;auto doc=FindDocument(referenceId_);if(!doc||doc==activeDocument_)return;
+    doc->Wake();   // The visible reference is not a background tab.
     const auto state=preserve?referenceCanvas_->CurrentView():doc->view;
     ++*referenceGeneration_;const auto gen=referenceGeneration_->load();referenceInfo_=doc->info;
     referenceCanvas_->DocumentPages({},gen);referenceCanvas_->DocumentPages(doc->info.pages,gen);referenceCanvas_->Spread(doc->layout!=0,doc->layout==1);referenceCanvas_->HideAnnotations(doc->hideAnnotations);
@@ -189,9 +228,11 @@ void Application::WireReference(){
         auto doc=FindDocument(referenceId_);if(!doc)return;const bool hidden=c->AnnotationsHidden();
         doc->worker->Submit([c,alive,post,generation,request,hidden](Engine& e){
             if(!alive->load()||generation->load()!=request.generation||!e.open||(request.cancelled&&request.cancelled->load()))return;
-            try{auto bitmap=e.document.Render(request.key.page,request.scale,request.clip,-1,false,hidden);ApplyTone(request.tone,bitmap.bgra,bitmap.width,bitmap.height,bitmap.stride);
+            try{auto bitmap=e.document.Render(request.key.page,request.scale,request.clip,-1,false,hidden,nullptr,false,request.cancelled);
+                if(request.cancelled&&request.cancelled->load())return;
+                ApplyTone(request.tone,bitmap.bgra,bitmap.width,bitmap.height,bitmap.stride);
                 post.Post([c,alive,generation,request,bitmap=std::move(bitmap)]()mutable{if(alive->load()&&generation->load()==request.generation)c->AcceptTile(request,std::move(bitmap));});
-            }catch(...){post.Post([c,alive,generation,request]{if(alive->load()&&generation->load()==request.generation)c->FailTile(request.key);});}
+            }catch(const Cancelled&){}catch(...){post.Post([c,alive,generation,request]{if(alive->load()&&generation->load()==request.generation)c->FailTile(request.key);});}
         },false);
     };
     c->page_changed=[this](int page){if(splitMode_)referencePage_->Text(std::to_wstring(page+1));};
@@ -311,7 +352,10 @@ void Application::WorkspaceSmokeTick(){
         }
         case 23:{
             const auto a=primaryPane_->AbsoluteBounds(),b=referencePane_->AbsoluteBounds();
-            check(a.h>100&&b.h>100&&b.y>=a.Bottom()&&std::abs(a.x-b.x)<1,"top/bottom non-overlapping pane geometry");
+            // The dispatcher can deliver this tick before the split relayout has run.
+            const bool vertical=a.h>100&&b.h>100&&b.y>=a.Bottom()&&std::abs(a.x-b.x)<1;
+            if(!vertical&&++settleTicks<12)return;
+            check(vertical,"top/bottom non-overlapping pane geometry");
             for(const auto& doc:documents_)if(doc->id!=smokeDocumentA_){ActivateDocument(doc->id);break;}break;
         }
         case 24:
@@ -328,6 +372,15 @@ void Application::WorkspaceSmokeTick(){
         ++workspaceSmokeStage_;
     }catch(const std::exception& error){
         if(report){report<<"FAIL stage "<<workspaceSmokeStage_<<": "<<error.what()<<"\n";report.flush();}
+        // Keep the last failure across subsequent successful smoke runs.
+        try{
+            auto folder=fs::absolute(L"workspace-test-output");fs::create_directories(folder);
+            std::ofstream failure(folder/L"last-failure.log");
+            failure<<"stage="<<workspaceSmokeStage_<<" ticks="<<workspaceSmokeTicks_<<" busy="<<busy_
+                <<" opening="<<opening_<<" closing="<<closing_<<" docs="<<documents_.size()
+                <<" active="<<(activeDocument_?activeDocument_->id:0)<<" error="<<error.what()<<"\n";
+            if(report.is_open()){std::ifstream input(folder/L"workspace.log");failure<<input.rdbuf();}
+        }catch(...){/* Diagnostics must not mask the original failure. */}
         workspaceSmokeExit_=1;workspaceSmokeStage_=101;closing_=true;window_.Close();
     }
 }

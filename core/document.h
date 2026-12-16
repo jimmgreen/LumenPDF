@@ -14,6 +14,7 @@ struct Rect {
 };
 struct PageInfo { float width{}, height{}, originX{}, originY{}; };
 struct Bitmap { int width{}, height{}, stride{}; std::vector<unsigned char> bgra; };
+Bitmap PreviewThumbnail(const Bitmap& source,int width,int height);
 // 单个批注的外观位图（预乘 BGRA、透明背景），bounds 为其在页面坐标中的覆盖范围。
 struct Sprite { Rect bounds; Bitmap pixels; };
 // y：目标页内纵坐标（页面坐标，自上而下）；NaN 表示页顶。
@@ -157,6 +158,11 @@ public:
     // 返回后才生效）。此后的 Open / Render 也会直接抛出 Cancelled。不可撤销，只用于即将丢弃的文档。
     void Abort() noexcept;
     // progress（可选）：Inspecting 上报已读取几何信息的页数 / 总页数。
+    void OpenForPreview(const fs::path& path);
+    bool DenseVectorPreview(int page);
+    bool LargeImagePreview(int page);
+    int PageCountForPreview();
+    PageInfo PreviewGeometry(int page);
     DocumentInfo Info(const ProgressSink& progress = {});
     DocumentMetadata Metadata();
     void SetMetadata(const DocumentMetadata& metadata);
@@ -166,7 +172,7 @@ public:
     // provisional（可选）：传入表示调用方能接受“正文先行”的临时画面——批注极多的页面（SlowAnnotations）
     // 先只录制正文，*provisional 置 true；调用方随后应在空闲时调用 CompletePage 并按其返回值重画。
     // 不传则总是返回完整页面（遇到临时列表会先同步补全）。
-    Bitmap Render(int page, float scale, std::optional<Rect> clip = {},int hiddenAnnotation=-1,bool hideLumenText=false,bool hideAnnotations=false,bool* provisional=nullptr);
+    Bitmap Render(int page, float scale, std::optional<Rect> clip = {},int hiddenAnnotation=-1,bool hideLumenText=false,bool hideAnnotations=false,bool* provisional=nullptr,bool motionPreview=false,const RenderCancelToken& cancel={});
     // 页面尚未加载且批注数达到阈值（2000）：加载它（批注解析与外观同步）可能要数秒。
     bool SlowAnnotations(int page);
     // 完整加载页面并核对该页的临时列表：批注 / 控件都不可见时转为正式列表并返回 false；
@@ -233,6 +239,8 @@ public:
     // 之后的渲染按需重建，画面不变；正文先行尚未补全的页面，CompletePage 仍会报告需要重画。
     struct MemoryRelease { size_t lists{}, pages{}; bool reopened{}; };
     MemoryRelease ReleaseMemory();
+    // Engine thread only: reduce the evictable store without reopening the PDF.
+    void TrimStore();
     void Extract(const std::vector<int>& pages, const fs::path& destination);
     // 另存一份加密（AES-256）或去除加密的副本；写入并校验成功后才替换目标，不改变当前文档的未保存状态。
     void ExportSecured(const fs::path& destination, const Security& security, const Cancel& cancel = {});
