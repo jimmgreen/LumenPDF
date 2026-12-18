@@ -12,6 +12,8 @@ file(STRINGS "${LPDF_ROOT}/CMakeLists.txt" _lpdf_project REGEX "project\\(LumenP
 string(REGEX REPLACE ".*VERSION ([0-9.]+).*" "\\1" LPDF_VERSION "${_lpdf_project}")
 string(REPLACE "." "," LPDF_VERSION_NUM "${LPDF_VERSION},0")
 configure_file(setup_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/setup_version.h" @ONLY)
+# Ninja 的 RC 编译器可能漏记生成的头文件，升级版本时必须重新编译安装程序资源。
+set_property(SOURCE setup.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/setup_version.h")
 
 # 与主工程同样的依赖查找约定：优先 third_party/，否则并列目录。
 if(EXISTS "${LPDF_ROOT}/third_party/LiquidGlassUI/CMakeLists.txt")
