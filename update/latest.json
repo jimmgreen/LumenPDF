@@ -1,26 +1,26 @@
 {
   "schema": 1,
   "product": "LumenPDF",
-  "version": "0.5.2",
-  "tag": "v0.5.2",
-  "published": "2026-12-16",
-  "page": "https://github.com/jimmgreen/LumenPDF/releases/tag/v0.5.2",
-  "notes": "LumenPDF 0.5.2 修复了 PDF 拆分误报“页数无效”的问题，并改进了大文件阅读和液态玻璃按钮的显示效果。\n\n- 拆分 PDF 时，即使关闭了 Windows 动画，也能正确读取“每 N 页一份”的数值。4 页文档填 2 即可拆成第 1–2 页和第 3–4 页两份，无需书签。\n- 优化大文件预览、连续滚动和缩放时的页面绘制，减少后台标签页的内存占用。\n- 相邻玻璃按钮的边缘会映出旁边彩色按钮的颜色，随间距增大逐渐淡出。重复绘制时颜色保持稳定。",
+  "version": "0.5.3",
+  "tag": "v0.5.3",
+  "published": "2026-12-18",
+  "page": "https://github.com/jimmgreen/LumenPDF/releases/tag/v0.5.3",
+  "notes": "修复部分中英对照 PDF 中中文缺字、数字和字母显示成错误符号的问题。\n\n- 改进对部分嵌入式 OpenType/CFF 字体子集的兼容性，阅读和打印预览使用相同的字形映射。\n- 重新生成旧版缓存的缩略图，避免继续显示乱码。\n\n升级后重新打开原文件即可，无需转换或另存 PDF。",
   "assets": {
     "setup": {
-      "name": "LumenPDF-0.5.2-setup.exe",
-      "size": 23867528,
-      "sha256": "daca2a571438050efa2a1db9ddfe8430ead5c99657d48c9795a4b435eed55cfc",
+      "name": "LumenPDF-0.5.3-setup.exe",
+      "size": 23866144,
+      "sha256": "65c061d0582859fc85bbd8be00adb1fed8f8bef7502d2abcd5eb7b5c36d86cb0",
       "urls": [
-        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.2/LumenPDF-0.5.2-setup.exe"
+        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.3/LumenPDF-0.5.3-setup.exe"
       ]
     },
     "portable": {
-      "name": "LumenPDF-0.5.2-portable-x64.zip",
-      "size": 28520948,
-      "sha256": "f11a0879992d3d19380ed0eb0bac16db7bc6422fec0155c709f0884b05a4f17f",
+      "name": "LumenPDF-0.5.3-portable-x64.zip",
+      "size": 28522012,
+      "sha256": "505ed9754e92705bafad7b800249beb580338566bb76741462f968f2cfbc8e6c",
       "urls": [
-        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.2/LumenPDF-0.5.2-portable-x64.zip"
+        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.3/LumenPDF-0.5.3-portable-x64.zip"
       ]
     }
   },
