@@ -16,7 +16,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr char Magic[4]{'L','P','T','C'};
-constexpr uint32_t FormatVersion=1;
+constexpr uint32_t FormatVersion=2; // 旧缩略图可能已经把错位的 CFF 字形画进了图片。
 constexpr uint64_t MaxEntryBytes=64ull<<20;     // 单个条目读取上限，防止异常文件占满内存
 constexpr uint32_t MaxSide=16384;
 constexpr int TrimEvery=32;                      // 每累计这么多次写入整理一次（首次写入也整理一次）

@@ -32,6 +32,46 @@ std::vector<std::wstring> PageTexts(Document& document) {
     return pages;
 }
 
+// The tiny original font in cff-index.pdf draws 中日目口 10-./. Its CFF
+// charset maps compact GIDs 1..10 to CIDs 1,3,5,8,14,18,18000,24000,35000,47000.
+// The normal CID and compact GID pages have identical text and geometry.
+void CheckCffSubset(const fs::path& fixtures, const fs::path& out) {
+    const auto path = fixtures / L"cff-index.pdf";
+    const auto original = ReadBytes(path);
+    Document doc;
+    doc.Open(path);
+    const auto control = doc.Render(1, 2);
+    Require(control.width == 560 && control.height == 96, "CFF fixture geometry");
+    const auto glyph = [](const Bitmap& b, int n) {
+        std::vector<unsigned char> gray;
+        for (int y = 0; y < b.height; ++y)
+            for (int x = 16 + 52*n; x < 16 + 52*(n+1); ++x)
+                gray.push_back(b.bgra[y*b.stride + x*4]);
+        return gray;
+    };
+    Require(glyph(control,1) != glyph(control,2) && glyph(control,0) != glyph(control,4),
+            "CFF control page has distinct ideographs and a space");
+    for (int page : {0,1,2,3}) {
+        Require(doc.Render(page,2).bgra == control.bgra, "OpenType and bare CFF render both compact and original codes");
+        Require(doc.Text(page).find(L"中日目口") != std::wstring::npos, "CFF ToUnicode kept for extraction");
+    }
+    const auto explicitMap = doc.Render(4,2);
+    Require(glyph(explicitMap,1) == glyph(control,2) && glyph(explicitMap,2) == glyph(control,1),
+            "explicit CIDToGIDMap overrides inferred numbering");
+    Require(doc.Render(5,2).bgra != control.bgra, "no compact mapping guessed without ToUnicode");
+    Require(doc.Render(6,2).bgra == control.bgra, "sparse CIDs work without ToUnicode");
+    Require(!doc.Dirty() && doc.ReleaseMemory().reopened, "CFF display fix is not an edit");
+    Require(doc.Render(0,2).bgra == control.bgra, "CFF mapping survives cache release");
+    const auto copy = out / L"cff-copy.pdf";
+    doc.Save(copy);
+    Document reopened;
+    reopened.Open(copy);
+    Require(reopened.Render(0,2).bgra == control.bgra && reopened.Render(1,2).bgra == control.bgra,
+            "CFF pages render after save and reopen");
+    Require(original == ReadBytes(path), "CFF input unchanged");
+    std::cout << "PASS CFF subset glyph mapping, original CIDs, explicit map, extraction and save.\n";
+}
+
 void CheckMetadataJournal(const fs::path& fixtures, const fs::path& out) {
     // A direct /Info entry in the trailer has no numbered journal parent.
     // Insert it after the xref table so all recorded object offsets stay valid.
@@ -768,6 +808,7 @@ int wmain(int argc,wchar_t** argv){
         const auto regressionOutput = out / L"regression-properties";
         fs::create_directories(regressionOutput);
         const auto regressionFixtures = fs::path(__FILE__).parent_path() / L"fixtures";
+        CheckCffSubset(regressionFixtures, regressionOutput);
         CheckMetadataJournal(regressionFixtures, regressionOutput);
         CheckFontsAcrossHistory(regressionFixtures / L"links.pdf", regressionOutput);
         CheckSaveAndReloadTransactions(regressionFixtures, regressionOutput);

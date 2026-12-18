@@ -17,6 +17,29 @@ if (!(Test-Path "$source/include/mupdf/fitz.h")) {
 $projectFile = Join-Path $source 'platform/win32/libmupdf.vcxproj'
 $xml = [IO.File]::ReadAllText($projectFile)
 $originalXml = $xml
+# MuPDF 只在加载字体时知道 Encoding、ToUnicode 和实际的 CFF 字形表。
+# 从固定版本原文件生成带兼容处理的副本，重复构建不改写原文件或累加补丁。
+$fontSource = Join-Path $source 'source/pdf/pdf-font.c'
+$fontCopy = Join-Path $source 'source/pdf/lumen-pdf-font.c'
+$fontCode = [IO.File]::ReadAllText($fontSource)
+$hook = 'pdf_load_to_unicode(ctx, doc, fontdesc, NULL, collection, to_unicode);'
+$includes = '#include FT_TRUETYPE_TABLES_H'
+if (!$fontCode.Contains($hook) -or !$fontCode.Contains($includes)) { throw 'Unexpected MuPDF font loader' }
+$compat = [IO.File]::ReadAllText((Join-Path $project 'core/cff_compat.h'))
+$fontCode = $fontCode.Replace($includes, "$includes`n$compat").Replace($hook, "$hook`n`tlpdf_check_cff_subset(ctx, fontdesc, fftype, encoding, to_unicode, cidtogidmap);")
+if (!(Test-Path $fontCopy) -or [IO.File]::ReadAllText($fontCopy) -cne $fontCode) {
+    [IO.File]::WriteAllText($fontCopy, $fontCode)
+}
+$xml = $xml.Replace('source\pdf\pdf-font.c"', 'source\pdf\lumen-pdf-font.c"')
+if (!$xml.Contains('source\pdf\lumen-pdf-font.c"')) { throw 'Cannot register MuPDF font loader' }
+# 上游 Windows 工程只编译 FreeType 的部分模块。启用同一份源码里的 CID 查询接口。
+$thirdParty = Join-Path $source 'platform/win32/libthirdparty.vcxproj'
+$thirdXml = [IO.File]::ReadAllText($thirdParty)
+if (!$thirdXml.Contains('\base\ftcid.c"')) {
+    $ftBase = '<ClCompile Include="..\..\thirdparty\freetype\src\base\ftbase.c" />'
+    if (!$thirdXml.Contains($ftBase)) { throw 'Unexpected FreeType project' }
+    [IO.File]::WriteAllText($thirdParty, $thirdXml.Replace($ftBase, $ftBase + "`r`n    " + $ftBase.Replace('ftbase.c','ftcid.c')))
+}
 foreach ($name in @('libtesseract','libextract','libmubarcode')) {
     $xml = [regex]::Replace($xml, '(?s)\s*<ProjectReference Include="' + $name + '\.vcxproj">.*?</ProjectReference>', '')
 }
