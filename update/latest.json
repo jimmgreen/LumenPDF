@@ -1,26 +1,26 @@
 {
   "schema": 1,
   "product": "LumenPDF",
-  "version": "0.5.3",
-  "tag": "v0.5.3",
-  "published": "2026-12-18",
-  "page": "https://github.com/jimmgreen/LumenPDF/releases/tag/v0.5.3",
-  "notes": "修复部分中英对照 PDF 中中文缺字、数字和字母显示成错误符号的问题。\n\n- 改进对部分嵌入式 OpenType/CFF 字体子集的兼容性，阅读和打印预览使用相同的字形映射。\n- 重新生成旧版缓存的缩略图，避免继续显示乱码。\n\n升级后重新打开原文件即可，无需转换或另存 PDF。",
+  "version": "0.5.4",
+  "tag": "v0.5.4",
+  "published": "2026-12-30",
+  "page": "https://github.com/jimmgreen/LumenPDF/releases/tag/v0.5.4",
+  "notes": "## 跨屏对照阅读\n\n- 在 Windows 中启用扩展桌面后，打开「分屏 → 跨屏分屏」。主窗口留在当前显示器，其他显示器各打开一个对照窗口。\n- 各窗口可以独立选择文档、翻页和缩放，也可以对照同一份 PDF 的不同页面。「编辑 / 交换」可将对照文档切到主窗口编辑。\n- 单屏也能新建独立对照窗口。原有左右分屏和上下分屏继续可用，关闭对照窗口会保留文档标签。\n\n## 滚轮翻页\n\n- 修复翻页和演示模式下快速滚动或立即反向时，完整滚轮刻度被忽略的问题。支持一次消息包含多个刻度。\n- 缩短连续阅读时的滚动收尾时间，保留精细滚动和触摸板惯性保护。\n- 适页翻动时沿阅读方向预取相邻页面，减少翻页后等待页面内容的时间。",
   "assets": {
     "setup": {
-      "name": "LumenPDF-0.5.3-setup.exe",
-      "size": 23866144,
-      "sha256": "65c061d0582859fc85bbd8be00adb1fed8f8bef7502d2abcd5eb7b5c36d86cb0",
+      "name": "LumenPDF-0.5.4-setup.exe",
+      "size": 23886592,
+      "sha256": "2ff8fbfa32baed9a44d57954b88a9fe63ebb95ab6ea60d39a0d4770842505a76",
       "urls": [
-        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.3/LumenPDF-0.5.3-setup.exe"
+        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.4/LumenPDF-0.5.4-setup.exe"
       ]
     },
     "portable": {
-      "name": "LumenPDF-0.5.3-portable-x64.zip",
-      "size": 28522012,
-      "sha256": "505ed9754e92705bafad7b800249beb580338566bb76741462f968f2cfbc8e6c",
+      "name": "LumenPDF-0.5.4-portable-x64.zip",
+      "size": 28540282,
+      "sha256": "bfeb17eb1a02b1e3131d146d0368f55f0e67f7a275dfd1a8ad56735352818126",
       "urls": [
-        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.3/LumenPDF-0.5.3-portable-x64.zip"
+        "https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.4/LumenPDF-0.5.4-portable-x64.zip"
       ]
     }
   },
