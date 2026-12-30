@@ -195,6 +195,71 @@ static void Run(){
         Check(!motion.wanted_.contains(preview.key),"preview survived as final target");
         motion.TouchMotion();motion.RequestVisible();Check(motion.pending_.contains(full),"motion cancelled existing HQ");
     }
+    {
+        // 模拟瓦片尚未返回时连续滚轮输入，跨过原来的预取阈值不能反复取消和重发。
+        PdfCanvas scroll;
+        std::vector<TileRequest> sent;
+        scroll.request_tile=[&](TileRequest t){sent.push_back(t);};
+        scroll.DocumentPages(std::vector<PageInfo>(30,{595,842,0,0}),12);
+        scroll.Arrange({0,0,900,600});scroll.FitPage();scroll.GoTo(8);
+        const float start=scroll.scroll_;
+        scroll.target_scroll_=start+170;scroll.RequestVisible();
+        auto lead=std::find_if(sent.begin(),sent.end(),[](const TileRequest& t){
+            return t.key.page==10&&!t.cancelled->load();
+        });
+        Check(lead!=sent.end(),"forward prefetch missing");
+        const auto token=lead->cancelled;
+        const size_t count=sent.size();
+        scroll.scroll_=start+90;scroll.RequestVisible();
+        Check(!token->load(),"lost prefetch between notches");
+        scroll.target_scroll_+=96;scroll.RequestVisible();
+        Check(sent.size()==count,"prefetch requested twice between notches");
+        scroll.target_scroll_=scroll.scroll_-65;scroll.RequestVisible();
+        Check(token->load()&&scroll.prefetch_direction_==0,"reversal kept forward prefetch");
+        scroll.target_scroll_=scroll.scroll_-130;scroll.RequestVisible();
+        Check(scroll.prefetch_direction_==-1,"reverse prefetch missing");
+        std::vector<int> links;
+        scroll.request_links=[&](int page,uint64_t){links.push_back(page);};
+        for(int i=0;i<90;++i)scroll.OnAnimate(1.f/120);
+        Check(scroll.prefetch_direction_==0&&!links.empty(),"settled viewport did not resume link requests");
+        scroll.Scroll(160);scroll.OnAnimate(.05f);
+        Check(scroll.prefetch_direction_==1,"a slow first frame suppressed sustained prefetch");
+    }
+    {
+        PdfCanvas longDoc;longDoc.request_tile=[](TileRequest){};
+        longDoc.DocumentPages(std::vector<PageInfo>(10000,{595,842,0,0}),9);longDoc.Arrange({0,0,900,700});
+        for(int hz:{60,120}){
+            longDoc.GoTo(9500);
+            longDoc.target_scroll_=longDoc.scroll_+96;
+            bool active=true;
+            for(int i=0;i<hz&&active;++i)active=longDoc.OnAnimate(1.f/hz);
+            Check(!active&&longDoc.scroll_==longDoc.target_scroll_,"large scroll coordinate never settled");
+        }
+    }
+    {
+        lg::rt::Tree tree;tree.SetClientSize({1600,700});
+        auto& view=tree.EmplaceRoot<PdfCanvas>();
+        std::vector<TileRequest> sent;
+        view.request_tile=[&](TileRequest t){sent.push_back(t);};
+        view.DocumentPages(std::vector<PageInfo>(8,{595,842,0,0}),8);tree.Layout();tree.TakeDirty();
+        view.Scroll(-20,false);view.OnHWheel(1);
+        Check(!tree.HasDirty()&&!view.refineAt_,"blocked wheel started redraw or refinement");
+        view.AcceptLinks(0,8,{});view.AcceptTextLayer(0,8,{});
+        Check(!tree.HasDirty(),"empty metadata repainted canvas");
+        view.Scroll(12,false);
+        auto dirty=tree.TakeDirty();
+        Check(view.scroll_==12&&dirty.size()==1&&dirty.front().x>0,"precision scrolling repainted left gutter");
+        Check(!view.OnAnimate(1.f/60),"ordinary precision scrolling forced idle refinement frames");
+        view.target_scroll_=view.scroll_+150;view.RequestVisible();
+        auto away=std::find_if(sent.begin(),sent.end(),[](const TileRequest& t){return t.key.page==2&&!t.cancelled->load();});
+        Check(away!=sent.end(),"no offscreen tile for repaint test");
+        view.AcceptTile(*away,Bitmap{1,1,4,{1,2,3,255}});
+        Check(view.tiles_.contains(away->key)&&view.uploads_pending_&&!tree.HasDirty(),"offscreen prefetch forced a frame");
+        auto here=std::find_if(sent.begin(),sent.end(),[](const TileRequest& t){return t.key.page==0&&!t.cancelled->load();});
+        Check(here!=sent.end(),"no onscreen tile for repaint test");
+        view.AcceptTile(*here,Bitmap{1,1,4,{1,2,3,255}});
+        Check(tree.HasDirty(),"visible tile failed to redraw");
+    }
     PdfCanvas canvas;
     canvas.request_tile=[](TileRequest){};
     canvas.DocumentPages(std::vector<PageInfo>(1000,{595,842,0,0}),1);
@@ -204,6 +269,8 @@ static void Run(){
     canvas.OnWheel(-1);
     Check(std::abs(canvas.target_scroll_-step)<.1f,"wheel notch must use logical steps, not subpixel distance");
     Check(canvas.scroll_==0,"discrete wheel should animate");
+    for(int i=0;i<20;++i)canvas.OnAnimate(1.0f/120);
+    Check(std::abs(canvas.scroll_-step)<.5f,"wheel animation still lagging after 167 ms");
     for(int i=0;i<60;++i)canvas.OnAnimate(1.0f/120);
     Check(std::abs(canvas.scroll_-step)<.2f,"wheel animation did not settle");
     for(int i=0;i<12;++i)canvas.OnWheel(-1);
@@ -212,6 +279,31 @@ static void Run(){
     if(step>0)Check(canvas.current_page_>0,"long document never advances a page");
     canvas.GoTo(0);canvas.OnWheel(-.1f);
     Check(std::abs(canvas.scroll_-step*.1f)<.1f,"precision wheel delta discarded");
+    if(step>0){
+        PdfCanvas turns;
+        turns.request_tile=[](TileRequest){};
+        turns.DocumentPages(std::vector<PageInfo>(20,{595,842,0,0}),1);
+        turns.Arrange({0,0,900,700});turns.FitPage();turns.Paged(true);
+        Check(turns.visible_==std::vector<int>{0}&&std::ranges::any_of(turns.wanted_,[](const auto& k){return k.page==1;}),
+              "adjacent paged row must be requested but hidden");
+        for(int i=0;i<10;++i)turns.OnWheel(-1);
+        Check(turns.CurrentPage()==10,"rapid paged wheel lost notches");
+        for(int i=0;i<3;++i)turns.OnWheel(1);
+        Check(turns.CurrentPage()==7&&turns.visible_==std::vector<int>{7},"reverse wheel must respond immediately");
+        Check(std::ranges::all_of(turns.wanted_,[](const auto& k){return k.page==6||k.page==7;}),"wrong reverse prefetch");
+        turns.OnWheel(.05f);Check(turns.CurrentPage()==7,"precision inertia skipped a page");
+        turns.Presenting(true);turns.OnWheel(-1);turns.OnWheel(-1);turns.OnWheel(1);
+        Check(turns.CurrentPage()==8,"presentation swallowed a discrete wheel notch");
+        turns.Presenting(false);turns.GoTo(0);turns.OnWheel(1);
+        Check(turns.CurrentPage()==0,"wheel crossed first page");
+        turns.GoTo(19);turns.OnWheel(-1);Check(turns.CurrentPage()==19,"wheel crossed last page");
+        turns.OnWheel(3);Check(turns.CurrentPage()==16,"coalesced notches lost");
+        turns.OnWheel(-5);Check(turns.CurrentPage()==19,"coalesced notches went past document");
+        turns.GoTo(0);turns.FitWidth();turns.Scroll(100000,false);
+        turns.OnWheel(-1);Check(turns.CurrentPage()==1,"wheel swallowed at bottom of enlarged page");
+        turns.Spread(true,true);turns.FitPage();turns.GoTo(0);turns.OnWheel(-2);
+        Check(turns.CurrentPage()==3&&turns.visible_==std::vector<int>{3,4},"coalesced wheel must advance by spread");
+    }
     canvas.OnMouseDown({895,350},1);
     canvas.OnMouseMove({895,695},1);canvas.OnMouseUp({895,695},0);
     Check(canvas.scroll_>canvas.content_height_-1500,"scrollbar cannot reach long document end");
@@ -611,6 +703,53 @@ static void Run(){
         Check(std::abs(side.target_scroll_-need)<.5f,"minimal scroll brings the thumbnail into view");
         for(int i=0;i<120;++i)side.OnAnimate(1.0f/60);Check(std::abs(side.scroll_-need)<.5f,"sidebar scroll eases into place");
         side.GoTo(39);Check(side.scroll_==side.target_scroll_&&side.scroll_>need,"far jumps land immediately");
+    }
+    if(GetEnvironmentVariableW(L"LPDF_CANVAS_BENCH",nullptr,0)){
+        PdfCanvas side(PdfCanvas::View::Thumbnails);side.request_tile=[](TileRequest){};
+        side.DocumentPages(std::vector<PageInfo>(10000,{595,842,0,0}),76);side.Arrange({0,0,220,700});
+        std::vector<double> samples;uint64_t checksum=0;
+        for(int round=0;round<11;++round){
+            side.GoTo(5000);
+            const auto start=std::chrono::steady_clock::now();
+            for(int i=0;i<500;++i){
+                side.target_scroll_=side.scroll_+100.f;side.OnAnimate(1.f/60);
+                checksum+=side.visible_.front();
+            }
+            samples.push_back(std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count()/500);
+        }
+        std::sort(samples.begin(),samples.end());
+        std::cout<<"thumbnail_10k_scroll_step_median_us="<<samples[5]<<" checksum="<<checksum<<std::endl;
+    }
+    // 长文档中，按行定位仍须保留每一张与预取带相交的纸，包含同一行内高度不同的页面。
+    for(auto view:{PdfCanvas::View::Thumbnails,PdfCanvas::View::Pages}){
+        PdfCanvas grid(view);grid.request_tile=[](TileRequest){};
+        std::vector<PageInfo> pages(10003,{595,842,0,0});
+        for(size_t i=0;i<pages.size();i+=3)pages[i].height=220;
+        grid.DocumentPages(std::move(pages),74);
+        grid.Arrange({0,0,view==PdfCanvas::View::Thumbnails?220.f:900.f,700});
+        const auto& mid=grid.layout_[5010].rect;
+        for(float y:{0.f,mid.y+180.f,mid.Bottom()+185.f,grid.content_height_-700.f}){
+            grid.scroll_=grid.target_scroll_=y;grid.RequestVisible();
+            std::vector<int> expected;
+            for(int i=0;i<static_cast<int>(grid.layout_.size());++i){
+                const auto& cell=grid.layout_[i].rect;
+                if(cell.Bottom()>=y-180.f&&cell.y<=y+700.f+180.f)expected.push_back(i);
+            }
+            Check(grid.visible_==expected,"grid prefetch range differs from a full scan");
+        }
+        // 动画中实际位置可能远离目标行，不可漏掉仍在屏内或浮起的页。
+        grid.motion_=true;grid.shown_[0].y=grid.scroll_;grid.lifted_={1};grid.RequestVisible();
+        Check(grid.visible_.size()>2&&grid.visible_[0]==0&&grid.visible_[1]==1,"lost moving or lifted page");
+    }
+    {
+        lg::rt::Tree tree;tree.SetClientSize({220,700});
+        auto& side=tree.EmplaceRoot<PdfCanvas>(PdfCanvas::View::Thumbnails);side.request_tile=[](TileRequest){};
+        side.DocumentPages(std::vector<PageInfo>(1000,{595,842,0,0}),75);tree.Layout();
+        side.OnMouseMove({110,80},0);side.OnAnimate(1.f/60);tree.TakeDirty();
+        side.OnMouseMove({111,81},0);
+        Check(!tree.HasDirty()&&side.hover_mix_.size()==1,"same thumbnail hover invalidated the grid");
+        side.OnMouseLeave();for(int i=0;i<60;++i)side.OnAnimate(1.f/60);
+        Check(side.hover_mix_.empty(),"faded thumbnail hover did not retire");
     }
     // 阅读位置：记录页码 + 页内偏移 + 缩放方式；未布局时暂存，布局后恢复。
     {

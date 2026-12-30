@@ -118,7 +118,7 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
         for(auto it=retiredWorkers_.begin();it!=retiredWorkers_.end();){if(it->first->Finished()){std::error_code error;if(!it->second.empty())fs::remove(it->second,error);it=retiredWorkers_.erase(it);}else ++it;}
     });
     window_.OnClosing([this]{
-        if(closing_)return true;
+        if(closing_){CloseReaders();return true;}
         if(DialogActive())return false;
         if(textEditor_.Active()){FinishText(true,[this]{window_.Close();});return false;}
         if(busy_){Alert(L"任务仍在进行",L"请等待当前任务完成，或先点击取消。完成后将逐份确认未保存的文档，不会丢弃其他标签页。");return false;}
@@ -133,7 +133,7 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
     window_.BindShortcut(L"Ctrl+Y",[this]{if(textEditor_.Active()){textEditor_.RedoText();return;}if(loaded_&&info_.canRedo&&!dynamic_cast<lg::TextBox*>(window_.Focused()))Task(L"重做",[](Engine&e,const Cancel&){e.document.Redo();});});
     // 阅读快捷键：只在阅读/批注/页面视图且没有文字编辑时生效。
     auto reading=[this]{return loaded_&&mode_!=3&&!busy_&&!textEditor_.Active()&&!DialogActive();};
-    auto focusedCanvas=[this]{return splitMode_&&window_.Focused()==referenceCanvas_?referenceCanvas_:canvas_;};
+    auto focusedCanvas=[this]{return splitMode_&&window_.Focused()==reference_.canvas?reference_.canvas:canvas_;};
     window_.BindShortcut(L"Ctrl+0",[this,reading,focusedCanvas]{if(reading())focusedCanvas()->FitPage();});
     window_.BindShortcut(L"Ctrl+1",[this,reading,focusedCanvas]{if(reading())focusedCanvas()->ActualSize();});
     window_.BindShortcut(L"Ctrl+2",[this,reading,focusedCanvas]{if(reading())focusedCanvas()->FitWidth();});
@@ -145,7 +145,7 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
     window_.BindShortcut(L"Ctrl+G",[this,goToPage]{if(loaded_&&!busy_&&!hits_.empty()&&mode_!=3)Hit(1);else goToPage();});
     window_.BindShortcut(L"Ctrl+Shift+G",[this]{if(loaded_&&!busy_&&!hits_.empty()&&mode_!=3)Hit(-1);});
     window_.BindShortcut(L"Ctrl+C",[this]{
-        if(splitMode_&&window_.Focused()==referenceCanvas_){CopyReference(referenceCanvas_->Selected());return;}
+        if(splitMode_&&window_.Focused()==reference_.canvas){CopyReference(reference_.id,reference_.canvas->Selected());return;}
         // 文本框有焦点时交给文本框；否则复制页面上选中的文字。
         if(dynamic_cast<lg::TextBox*>(window_.Focused())||textEditor_.Active())return;
         if(loaded_&&mode_==0&&canvas_->HasTextSelection())CopySelection(canvas_->Selected());
@@ -205,20 +205,15 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
     window_.BindShortcut(L"F3",[this]{if(loaded_&&!busy_&&!hits_.empty())Hit(1);});
     window_.BindShortcut(L"Shift+F3",[this]{if(loaded_&&!busy_&&!hits_.empty())Hit(-1);});
     window_.OnNativeMessage([this](uint32_t msg,std::uintptr_t w,std::intptr_t l){
-        // Large reading windows: defer only decorative pointer motion, never canvas input.
-        if(msg==WM_MOUSEWHEEL&&loaded_&&!home_&&mode_==0&&!presenting_&&!DialogActive()&&
-           canvas_&&canvas_->Visible()&&glassHost_&&glassHost_->Spotlight()&&!(w&(MK_CONTROL|MK_SHIFT))){
-            const auto size=window_.ClientSize();const float scale=window_.Scale();
-            POINT pt{static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l))};
-            if(size.w*size.h*scale*scale>4.f*1024*1024&&ScreenToClient(static_cast<HWND>(window_.NativeHandle()),&pt)&&
-               canvas_->AbsoluteBounds().Contains({pt.x/scale,pt.y/scale})){
-                window_.ClearTimer(spotlightResume_);
-                spotlightResume_=window_.SetTimeout(.18f,[this]{
-                    spotlightResume_=0;
-                    if(glassHost_)glassHost_->DeferSpotlight(false);
-                });
-                glassHost_->DeferSpotlight(spotlightResume_!=0);
-            }
+        // 滚动期间只推迟整窗背景追光，指针命中和输入照常分发。等最后一格滚轮的缓动结束再恢复。
+        if((msg==WM_MOUSEWHEEL||msg==WM_MOUSEHWHEEL)&&!(w&MK_CONTROL)&&
+           !presenting_&&!DialogActive()&&glassHost_&&glassHost_->Spotlight()){
+            window_.ClearTimer(spotlightResume_);
+            spotlightResume_=window_.SetTimeout(.42f,[this]{
+                spotlightResume_=0;
+                if(glassHost_)glassHost_->DeferSpotlight(false);
+            });
+            glassHost_->DeferSpotlight(spotlightResume_!=0);
         }
         if(msg==WM_SIZE&&w!=SIZE_MINIMIZED&&activeDocument_&&!home_)activeDocument_->Wake();
         if((msg==WM_MOVE||msg==WM_SIZE)&&canvas_&&textEditor_.Active())canvas_->RepositionEditor();
@@ -241,8 +236,8 @@ Application::Application():window_(WindowSpec{.title=L"LumenPDF",.size={1320,860
 }
 Application::~Application(){
     speech_.reset();   // 先停语音线程，之后不再有回调投递
-    try{SavePosition();CaptureDocument();SaveReferencePosition();positions_.Save();}catch(...){}
-    alive_->store(false);if(cancel_)cancel_->store(true);if(searchCancel_)searchCancel_->store(true);++*generation_;++*referenceGeneration_;
+    try{SavePosition();CaptureDocument();SaveReferencePosition(reference_);positions_.Save();}catch(...){}
+    alive_->store(false);if(cancel_)cancel_->store(true);if(searchCancel_)searchCancel_->store(true);++*generation_;++*reference_.generation;
     for(auto& doc:documents_)doc->worker->Stop();if(worker_)worker_->Stop();worker_.reset();activeDocument_.reset();
     // 最近打开缩略图可能正在渲染大图纸（单页数秒）。先中止它，最多等 250 ms；若仍停在 MuPDF 不可中断的
     // 阶段（例如 pdf_load_page 解析数万个批注），就不再等待：该线程只使用自己的预览 Document 和 Dispatcher
@@ -362,7 +357,7 @@ int Application::Run(const fs::path& initial,bool smoke,const fs::path& mergeFil
                         record("cycled");ref=documents_.front()->id;SetSplit(1,ref);stage=2;due=now+(rounds>1?1000:12000);return;
                     }
                     if(stage==2){
-                        if(!splitMode_||referenceId_!=ref||referenceInfo_.pages.empty())return;
+                        if(!splitMode_||reference_.id!=ref||!reference_.pageCount)return;
                         record("splitIdle");SetSplit(0);stage=3;return;
                     }
                     if(stage==3){
@@ -403,6 +398,7 @@ int Application::Run(const fs::path& initial,bool smoke,const fs::path& mergeFil
             auto hwnd=static_cast<HWND>(window_.NativeHandle());float scale=GetDpiForWindow(hwnd)/96.0f;
             SetWindowPos(hwnd,nullptr,0,0,static_cast<int>(width*scale),static_cast<int>(height*scale),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
         }
+        if(GetEnvironmentVariableW(L"LPDF_SMOKE_PAGED",nullptr,0))SetPaged(true,false);
         // Optional reader benchmark: 12 distinct scales and a return to fit-page.
         if(GetEnvironmentVariableW(L"LPDF_SHADOW_STRESS",nullptr,0)){
             window_.SetTimeout(2.2f,[this]{
@@ -460,6 +456,27 @@ int Application::Run(const fs::path& initial,bool smoke,const fs::path& mergeFil
     RunPendingUpdate();   // 用户确认过的升级：窗口关闭（未保存文档已逐份确认）后才启动安装
     return workspaceSmokeExit_?workspaceSmokeExit_:result;
 }
+void Application::BuildReference(ReferenceView& view,Column& pane){
+    pane.Spacing(4);pane.Clip(true);
+    auto& header=pane.Add<Row>();header.Spacing(4);
+    view.title=&Btn(header,L"对照文件",[this,&view]{ChooseReference(view);});view.title->Grow();
+    Btn(header,L"编辑 / 交换",[this,&view]{SwapReference(view);}).ToolTip(L"将对照文档切到主窗格编辑，两边交换阅读位置");
+    if(!view.window)Btn(header,L"×",[this]{SetSplit(0);}).ToolTip(L"关闭分屏（不关闭文件）");
+    auto& tools=pane.Add<Row>();tools.Spacing(3);view.tools=&tools;
+    Btn(tools,L"‹",[&view]{view.canvas->StepPage(-1);});
+    view.page=&tools.Add<lg::Input>(L"",lg::InputSize::Small).Width(60).Text(L"1").OnSubmit([&view]{
+        const int p=_wtoi(view.page->Text().c_str());
+        if(p>0&&p<=view.pageCount)view.canvas->GoTo(p-1);
+        view.page->Text(std::to_wstring(view.canvas->CurrentPage()+1));
+    });Width(*view.page,44);
+    view.count=&tools.Add<ui::TextLabel>(L"",TextRole::Caption);
+    Btn(tools,L"›",[&view]{view.canvas->StepPage(1);});
+    Btn(tools,L"−",[&view]{view.canvas->Zoom(1/1.2f);});
+    Btn(tools,L"＋",[&view]{view.canvas->Zoom(1.2f);});
+    Btn(tools,L"适页",[&view]{view.canvas->FitPage();});
+    Btn(tools,L"适宽",[&view]{view.canvas->FitWidth();});
+    view.canvas=&pane.Add<PdfCanvas>();view.canvas->Grow();WireReference(view);
+}
 void Application::Build(){
     // 液态玻璃：整个窗口（含标题栏）放进 lg::GlassHost，玻璃控件折射它流动的彩色背景；浅色 / 深色两套。
     auto& shell=window_.Root();shell.Padding(0,0);shell.Spacing(0);shell.Background(ui::BaseColor(true));
@@ -485,7 +502,7 @@ void Application::Build(){
     documentTabs_->OnAdd([this]{ChooseOpen();});documentTabs_->ToolTip(L"打开文件到新标签页 · Ctrl+O");
     documentTabs_->OnSelectionChanged([this](ptrdiff_t,ptrdiff_t){if(syncingTabs_)return;const auto id=documentTabs_->SelectedId();uint64_t target=0;try{target=std::stoull(id);}catch(...){return;}if(activeDocument_&&target!=activeDocument_->id){syncingTabs_=true;documentTabs_->SelectedId(std::to_wstring(activeDocument_->id));syncingTabs_=false;ActivateDocument(target);}});
     documentTabs_->OnTabClosing([this](std::wstring_view id){if(syncingTabs_)return true;uint64_t target=0;try{target=std::stoull(std::wstring(id));}catch(...){return false;}window_.Dispatcher().Post([this,target]{CloseDocument(target);});return false;});
-    splitButton_=&Btn(*documentBar_,L"分屏",[this]{ShowSplitMenu();});splitButton_->Glyph(glyph::kLayers).ToolTip(L"分屏对照：左右 / 上下");
+    splitButton_=&Btn(*documentBar_,L"分屏",[this]{ShowSplitMenu();});splitButton_->Glyph(glyph::kLayers).ToolTip(L"分屏对照：左右 / 上下 / 跨显示器");
     frameSpacer_=&frame_->Content().Add<ui::PassRow>();frameSpacer_->Grow();
     themeButton_=&frame_->Content().Add<ui::PdfButton>(L"");themeButton_->Glyph(glyph::kMoon);
     themeButton_->ToolTip(L"切换浅色 / 深色界面").AccessibleName(L"切换明暗");
@@ -871,20 +888,8 @@ void Application::Build(){
         return t;
     };
     toasts_[0]=makeToast(stage,72);
-    referencePane_=&splitBody_->Add<Column>();referencePane_->Spacing(4);referencePane_->Visible(false);referencePane_->Clip(true);
-    auto& referenceHeader=referencePane_->Add<Row>();referenceHeader.Spacing(4);
-    referenceTitle_=&Btn(referenceHeader,L"对照文件",[this]{ChooseReference();});referenceTitle_->Grow();
-    Btn(referenceHeader,L"编辑 / 交换",[this]{ActivateDocument(referenceId_);}).ToolTip(L"将对照文档切到主窗格编辑，两份文档交换位置");
-    Btn(referenceHeader,L"×",[this]{SetSplit(0);}).ToolTip(L"关闭分屏（不关闭文件）");
-    referenceTools_=&referencePane_->Add<Row>();referenceTools_->Spacing(3);
-    Btn(*referenceTools_,L"‹",[this]{referenceCanvas_->StepPage(-1);});
-    referencePage_=&referenceTools_->Add<lg::Input>(L"",lg::InputSize::Small).Width(60).Text(L"1").OnSubmit([this]{const int p=_wtoi(referencePage_->Text().c_str());if(p>0&&p<=static_cast<int>(referenceInfo_.pages.size()))referenceCanvas_->GoTo(p-1);else referencePage_->Text(std::to_wstring(referenceCanvas_->CurrentPage()+1));});Width(*referencePage_,44);
-    referenceCount_=&referenceTools_->Add<ui::TextLabel>(L"",TextRole::Caption);
-    Btn(*referenceTools_,L"›",[this]{referenceCanvas_->StepPage(1);});
-    Btn(*referenceTools_,L"−",[this]{referenceCanvas_->Zoom(1/1.2f);});Btn(*referenceTools_,L"＋",[this]{referenceCanvas_->Zoom(1.2f);});
-    Btn(*referenceTools_,L"适页",[this]{referenceCanvas_->FitPage();});
-    Btn(*referenceTools_,L"适宽",[this]{referenceCanvas_->FitWidth();});
-    referenceCanvas_=&referencePane_->Add<PdfCanvas>();referenceCanvas_->Grow();WireReference();
+    referencePane_=&splitBody_->Add<Column>();referencePane_->Visible(false);
+    BuildReference(reference_,*referencePane_);
     textEditor_.Attach(*canvas_);textEditor_.changed=[this]{TextChanged();};
     // v3：批注属性改为右上悬浮卡片（内容少时贴合高度，多时卡片内滚动），不再占用画布右侧整列。
     auto& propCard=ui::Floating(rightLayer.Add<ui::Glass<ui::ClampColumn>>(),20);propViewport_=&propCard;Width(propCard,264);
@@ -1259,6 +1264,8 @@ void Application::Refresh(DocumentInfo info,std::vector<Annotation> annotations,
     keepSearch_=false;ShowPageNumber(page_);
     UpdateTitle();
     CheckRedactionMarks();
+    if(!switchingDocuments_&&loaded_&&activeDocument_)
+        for(auto& reader:readers_)if(reader->id==activeDocument_->id)LoadReference(*reader,reader->id,true);
     // 每个文档首次出现表单时提示一次（延后，避免被任务完成提示覆盖）。
     const auto doc=activeDocument_?activeDocument_->id:0;
     if(doc&&info_.hasForm&&formHinted_.insert(doc).second)window_.SetTimeout(.8f,[this,doc]{
@@ -1428,7 +1435,7 @@ void Application::CheckIdle(){
     std::vector<std::shared_ptr<DocumentSession>> hot;
     if((aboveBudget||many)&&!criticalPressure&&!minimized){
         for(const auto& d:documents_){
-            if(d==activeDocument_||d->id==referenceId_||d->memoryReleased||d->idleJob)continue;
+            if(d==activeDocument_||IsReference(d->id)||d->memoryReleased||d->idleJob)continue;
             if(now<d->protectUntil||(many&&d->lastActivation!=std::chrono::steady_clock::time_point{}))hot.push_back(d);
         }
         std::sort(hot.begin(),hot.end(),[](const auto& a,const auto& b){return a->lastActivation>b->lastActivation;});
@@ -1436,7 +1443,7 @@ void Application::CheckIdle(){
     }
     for(const auto& doc:documents_){
         const bool active=doc==activeDocument_;
-        if((active&&!home_&&!minimized)||(splitMode_&&doc->id==referenceId_)){
+        if((active&&!home_&&!minimized)||IsReference(doc->id)){
             doc->Wake();continue;
         }
         if(doc->idleSince==std::chrono::steady_clock::time_point{})doc->idleSince=now;
@@ -1865,7 +1872,7 @@ void Application::FinishText(bool apply,std::function<void()> after){
     });
 }
 void Application::Backup(){
-    if(busy_)return;CaptureDocument();SaveReferencePosition();
+    if(busy_)return;CaptureDocument();SaveReferencePosition(reference_);
     for(const auto& doc:documents_){if(!doc->info.dirty||doc->recovery.empty()||doc->backupPending->exchange(true))continue;
         const auto path=doc->recovery;auto pending=doc->backupPending;auto post=window_.Dispatcher();auto alive=alive_;
         doc->worker->Submit([this,path,pending,post,alive](Engine& e){try{if(e.open&&e.document.Dirty())e.document.Snapshot(path);}catch(...){post.Post([this,alive]{if(alive->load())status_->Text(L"有文档自动备份失败，请及时保存各标签页。");});}pending->store(false);});
@@ -2145,7 +2152,8 @@ void Application::RequestAnnotationList(){
     },false);
 }
 void Application::SetTone(PageTone tone,bool save){
-    tone_=tone;canvas_->Tone(tone);thumbs_->Tone(tone);if(referenceCanvas_)referenceCanvas_->Tone(tone);
+    tone_=tone;canvas_->Tone(tone);thumbs_->Tone(tone);if(reference_.canvas)reference_.canvas->Tone(tone);
+    for(auto& reader:readers_)reader->canvas->Tone(tone);
     static const wchar_t* names[]={L"普通",L"护眼",L"夜间"};
     if(toneButton_){toneButton_->Text(std::wstring(L"页面：")+names[static_cast<int>(tone)]);toneButton_->Glyph(tone==PageTone::Night?glyph::kMoon:glyph::kSun);toneButton_->Kind(tone==PageTone::Normal?ButtonKind::Subtle:ButtonKind::Standard);}
     if(save){SaveSettings();status_->Text(std::wstring(L"页面配色：")+names[static_cast<int>(tone)]+L"（只影响显示，不修改文档）");}
@@ -2213,7 +2221,8 @@ void Application::ApplyTheme(){
     glassHost_->Scheme(dark_?lg::Scheme::Dark:lg::Scheme::Light);
     ApplyBackdrop();
     textFormatBar_.Dark(dark_);
-    if(canvas_)canvas_->Dark(dark_);if(referenceCanvas_)referenceCanvas_->Dark(dark_);if(thumbs_)thumbs_->Dark(dark_);
+    if(canvas_)canvas_->Dark(dark_);if(reference_.canvas)reference_.canvas->Dark(dark_);if(thumbs_)thumbs_->Dark(dark_);
+    for(auto& reader:readers_)ApplyReaderTheme(*reader);
     if(themeButton_){themeButton_->Glyph(dark_?glyph::kSun:glyph::kMoon);themeButton_->ToolTip(dark_?L"切换到浅色界面":L"切换到深色界面");}
     window_.Invalidate();
 }
@@ -2239,7 +2248,7 @@ void Application::LoadSettings(){
     SetSidebarWidth(static_cast<float>(settings_.sidebarWidth),false);SetPaged(settings_.paged,false);
     if(settings_.sidebarTab!=sidePanel_){const int tab=settings_.sidebarTab;sideTabs_->SelectedIndex(tab);SidePanel(tab);}
     SetDockSide(settings_.dockSide,false);
-    canvas_->RightMouseNav(settings_.rightMouseNav);if(referenceCanvas_)referenceCanvas_->RightMouseNav(settings_.rightMouseNav);
+    canvas_->RightMouseNav(settings_.rightMouseNav);if(reference_.canvas)reference_.canvas->RightMouseNav(settings_.rightMouseNav);
 }
 void Application::SaveSettings(){
     settings_.tone=static_cast<int>(tone_);
@@ -2385,7 +2394,8 @@ void Application::ShowSettings(){
         settings_.restorePosition=c->restore->Checked();
         settings_.autoReload=c->autoReload->Checked();
         settings_.autoUpdate=c->autoUpdate->Checked();
-        settings_.rightMouseNav=c->rightNav->Checked();canvas_->RightMouseNav(settings_.rightMouseNav);if(referenceCanvas_)referenceCanvas_->RightMouseNav(settings_.rightMouseNav);
+        settings_.rightMouseNav=c->rightNav->Checked();canvas_->RightMouseNav(settings_.rightMouseNav);if(reference_.canvas)reference_.canvas->RightMouseNav(settings_.rightMouseNav);
+        for(auto& reader:readers_)reader->canvas->RightMouseNav(settings_.rightMouseNav);
         SetPaged(c->paged->Checked(),false);
         settings_.externalNewWindow=c->external->SelectedIndex()==1;
         settings_.exportDpi=dpis[std::clamp<ptrdiff_t>(c->dpi->SelectedIndex(),0,3)];
@@ -3044,6 +3054,8 @@ void Application::Print(){
 }
 void Application::SetPaged(bool on,bool save){
     settings_.paged=on;canvas_->Paged(on);
+    if(reference_.canvas)reference_.canvas->Paged(on);
+    for(auto& reader:readers_)reader->canvas->Paged(on);
     if(save){SaveSettings();status_->Text(on?L"翻页模式：一次一页，滚动到页边整页翻过":L"连续滚动");}
 }
 void Application::SetSidebarWidth(float width,bool save){
@@ -3056,7 +3068,8 @@ void Application::Present(bool on){
     if(on){
         if(!loaded_||busy_||home_||mode_==3||DialogActive())return;
         if(textEditor_.Active()){FinishText(true,[this]{Present(true);});return;}
-        presentState_={fullScreen_,splitMode_,referenceId_,splitMode_?sidebarBeforeSplit_:sidebar_->Visible(),previewBar_->Visible()};
+        presentState_={fullScreen_,splitMode_,reference_.id,splitMode_?sidebarBeforeSplit_:sidebar_->Visible(),previewBar_->Visible()};
+        for(auto& reader:readers_)reader->window->Hide();
         if(splitMode_)SetSplit(0);
         if(mode_!=0)Mode(0);
         ChooseTool(Tool::Select);SetHand(false);autoScroll_=false;presenting_=true;
@@ -3076,6 +3089,7 @@ void Application::Present(bool on){
         SetBusy(false);sidebar_->Visible(presentState_.sidebar&&!readingMode_);
         if(!presentState_.fullScreen&&fullScreen_)FullScreen();
         if(presentState_.split)SetSplit(presentState_.split,presentState_.reference);
+        for(auto& reader:readers_)if(reader->window->NativeHandle())reader->window->Show(false);
         status_->Text(L"已退出演示");
     }
 }

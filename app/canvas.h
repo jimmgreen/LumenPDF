@@ -266,7 +266,7 @@ private:
     lg::Point Local(int page,Point p)const;   // 页面坐标 → 页面显示框内的偏移（含旋转）
     int PageHandle(int screenHandle)const;       // 屏幕上的控制点序号 → 页面坐标系中的序号
     lg::Rect ScreenRect(int,Rect)const;
-    void Scroll(float,bool smooth=true);
+    void Scroll(float,bool smooth=true,int notches=0);
     void UpdateViewport(bool verticalStep=false);
     float ScrollDirtyLeft()const;
     lg::Rect ScrollThumb()const;
@@ -284,6 +284,8 @@ private:
     // —— 翻页模式 / 演示模式 ——
     bool paged_{},presenting_{},dark_{true};
     unsigned long long flip_tick_{};
+    int page_direction_{1};
+    bool wheel_motion_{};
     bool PagedActive()const noexcept{return (paged_||presenting_)&&view_==View::Reading&&!layout_.empty();}
     void RowRange(int row,float& lo,float& hi)const;   // 当前一屏（行）允许的滚动范围
     void PagedClamp();
@@ -324,7 +326,7 @@ private:
     bool file_drag_{};int file_insert_{-1};lg::Rect file_line_{};
     std::vector<int> order_;            // 显示顺序（拖动中为预览顺序）；空 = 原顺序
     std::vector<lg::Rect> shown_;    // 网格中每页的当前显示位置（内容坐标），缓动逼近 layout_
-    std::vector<float> hover_mix_;      // 悬停描边淡入淡出
+    std::map<int,float> hover_mix_;     // 只跟踪悬停中和正在淡出的页
     std::vector<int> lifted_;           // 浮起层：拖动中与落下飞入过程中的页面
     float lift_{};
     bool motion_{};
@@ -375,6 +377,7 @@ private:
     std::vector<Annotation> annotations_;
     int annotations_page_{-1},selected_annotation_{-1},current_page_{};
     uint64_t refineAt_{};
+    int prefetch_direction_{};
     void TouchMotion();
     float horizontal_{},content_width_{},scroll_{},target_scroll_{},content_height_{},zoom_{1},dpi_{1};
     uint64_t generation_{};

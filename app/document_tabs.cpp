@@ -10,6 +10,34 @@ namespace lpdf {
 using namespace lg;
 namespace {
 uint64_t TabId(std::wstring_view value){try{return std::stoull(std::wstring(value));}catch(...){return 0;}}
+std::vector<RECT> DisplayWorkAreas(HWND main){
+    // Use physical coordinates, including negative origins. The main window might be on a secondary display.
+    std::vector<RECT> areas;
+    EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR monitor,HDC,LPRECT,LPARAM data)->BOOL{
+        MONITORINFO info{sizeof(info)};
+        if(GetMonitorInfoW(monitor,&info))reinterpret_cast<std::vector<RECT>*>(data)->push_back(info.rcWork);
+        return TRUE;
+    },reinterpret_cast<LPARAM>(&areas));
+    MONITORINFO current{sizeof(current)};
+    if(!GetMonitorInfoW(MonitorFromWindow(main,MONITOR_DEFAULTTONEAREST),&current))return {};
+    std::erase_if(areas,[&](const RECT& r){return EqualRect(&r,&current.rcWork);});
+    std::sort(areas.begin(),areas.end(),[](const RECT& a,const RECT& b){return a.left!=b.left?a.left<b.left:a.top<b.top;});
+    areas.insert(areas.begin(),current.rcWork);
+    return areas;
+}
+bool PlaceReader(lg::Window& window,const RECT& work,bool fill,size_t index){
+    auto hwnd=static_cast<HWND>(window.NativeHandle());
+    if(!hwnd)return false;
+    if(IsZoomed(hwnd)||IsIconic(hwnd))ShowWindow(hwnd,SW_RESTORE);
+    const LONG width=work.right-work.left,height=work.bottom-work.top;
+    constexpr UINT flags=SWP_NOZORDER|SWP_NOACTIVATE;
+    // Move before sizing: WM_DPICHANGED may apply a suggested rectangle on mixed-DPI desktops.
+    if(!SetWindowPos(hwnd,nullptr,work.left+width/8,work.top+height/8,width/2,height/2,flags))return false;
+    const LONG w=fill?width:std::min<LONG>(width,MulDiv(900,GetDpiForWindow(hwnd),96));
+    const LONG h=fill?height:std::min<LONG>(height,MulDiv(760,GetDpiForWindow(hwnd),96));
+    const LONG offset=static_cast<LONG>(index%5)*28;
+    return SetWindowPos(hwnd,nullptr,work.left+std::max(0L,(width-w)/2-offset),work.top+std::max(0L,(height-h)/2-offset),w,h,flags)!=FALSE;
+}
 void CopyText(HWND owner,const std::wstring& text){
     if(!OpenClipboard(owner))throw std::runtime_error("Clipboard is busy");
     const size_t bytes=(text.size()+1)*sizeof(wchar_t);HGLOBAL data=GlobalAlloc(GMEM_MOVEABLE,bytes);
@@ -28,7 +56,7 @@ void Application::TrimColdStores(){
     if(documents_.size()<12)return;
     std::vector<DocumentSession*> candidates;
     for(const auto& d:documents_){
-        if(d==activeDocument_||d->id==referenceId_||!d->worker||d->idleJob||d->memoryReleased)continue;
+        if(d==activeDocument_||IsReference(d->id)||!d->worker||d->idleJob||d->memoryReleased)continue;
         if(d->info.dirty||d->info.canUndo||d->info.canRedo||d->backupPending->load())continue;
         candidates.push_back(d.get());
     }
@@ -56,7 +84,7 @@ bool Application::BeginDocument(){
     if(busy_||DialogActive()||textEditor_.Active())return false;
     if(activeDocument_&&!loaded_)return true;
     if(documents_.size()>=64){Fail(L"最多同时打开 64 个标签页，请先关闭部分文件。");return false;}
-    SavePosition();CaptureDocument();SaveReferencePosition();
+    SavePosition();CaptureDocument();SaveReferencePosition(reference_);
     if(activeDocument_)activeDocument_->idleSince=std::chrono::steady_clock::now();
     if(searchCancel_)searchCancel_->store(true);autoScroll_=false;++*generation_;
     switchingDocuments_=true;canvas_->DocumentPages({},generation_->load());thumbs_->DocumentPages({},generation_->load());
@@ -83,9 +111,9 @@ void Application::ActivateDocument(uint64_t id){
     EndOpening();
     StopReading(true);   // 朗读跟随文档：切换标签即停止
     if(textEditor_.Active()){FinishText(true,[this,id]{ActivateDocument(id);});return;}
-    SavePosition();CaptureDocument();SaveReferencePosition();
+    SavePosition();CaptureDocument();SaveReferencePosition(reference_);
     const uint64_t previous=activeDocument_?activeDocument_->id:0;
-    if(referenceId_==id)referenceId_=previous;
+    const auto nextReference=reference_.id==id?previous:reference_.id;
     if(searchCancel_)searchCancel_->store(true);autoScroll_=false;++*generation_;
     switchingDocuments_=true;
     // Never reuse even identical-size page tiles/text across different documents.
@@ -110,7 +138,8 @@ void Application::ActivateDocument(uint64_t id){
     sideTabs_->SelectedIndex(s.side);SidePanel(s.side);canvas_->RestoreView(s.view);thumbs_->GoTo(s.page);ShowPageNumber(s.page);
     syncingTabs_=true;documentTabs_->SelectedId(std::to_wstring(id));syncingTabs_=false;
     batch.reset();
-    switchingDocuments_=false;Page(s.page,false);SetBusy(false,ContextHint());UpdateTitle();ShowPlaceholder(true);if(splitMode_)LoadReference();
+    switchingDocuments_=false;Page(s.page,false);SetBusy(false,ContextHint());UpdateTitle();ShowPlaceholder(true);
+    if(splitMode_&&reference_.id!=nextReference)LoadReference(reference_,nextReference);
 }
 void Application::CycleDocument(int direction){
     if(busy_||DialogActive()||!documentTabs_->TabCount())return;
@@ -125,7 +154,7 @@ void Application::SyncDocumentTabs(){
     // v3：标签显示在标题栏里时，标题栏不再重复文件名（只留一个空格：空标题会画出 LUMEN 占位字）；任务栏 / Alt+Tab 仍用完整窗口标题。
     if(frame_){std::wstring want=documentBar_->Visible()?std::wstring(L"LumenPDF"):windowTitle_;if(want!=frameTitle_){frameTitle_=want;frame_->Title(want);}}
     primaryCaption_->Text(L"正在编辑："+(loaded_?name_->Text():std::wstring{}));primaryCaption_->Visible(splitMode_!=0);
-    if(referenceTools_)referenceTools_->Enabled(!busy_);
+    if(reference_.tools)reference_.tools->Enabled(!busy_);
 }
 void Application::CloseDocument(uint64_t id){
     if(busy_||DialogActive())return;if(!FindDocument(id))return;
@@ -143,7 +172,8 @@ void Application::DropDocument(uint64_t id){
     if(active&&doc->info.pages.empty()&&FindDocument(doc->returnTo))next=doc->returnTo;
     if(active)EndOpening();
     if(active){SavePosition();CaptureDocument();if(searchCancel_)searchCancel_->store(true);++*generation_;switchingDocuments_=true;canvas_->DocumentPages({},generation_->load());thumbs_->DocumentPages({},generation_->load());switchingDocuments_=false;activeDocument_.reset();}
-    if(referenceId_==id){SaveReferencePosition();referenceId_=0;++*referenceGeneration_;referenceCanvas_->DocumentPages({},referenceGeneration_->load());}
+    if(reference_.id==id)LoadReference(reference_,0);
+    for(auto& reader:readers_)if(reader->id==id)reader->window->Close();
     doc->Wake();cacheIds_.erase(id);formHinted_.erase(id);
     doc->worker->Stop();retiredWorkers_.push_back({doc->worker,doc->recovery});
     documents_.erase(std::remove(documents_.begin(),documents_.end(),doc),documents_.end());
@@ -153,7 +183,7 @@ void Application::DropDocument(uint64_t id){
         if(next&&FindDocument(next))ActivateDocument(next);
         else{worker_=std::make_shared<Worker>();SetSplit(0);Refresh({}, {},0);Mode(0);Home(true);}
     }
-    if(documents_.size()<2)SetSplit(0);else if(splitMode_&&!referenceId_)SetSplit(splitMode_);
+    if(documents_.size()<2)SetSplit(0);else if(splitMode_&&!reference_.id)SetSplit(splitMode_);
     SyncDocumentTabs();
 }
 void Application::ConfirmWorkspaceExit(){
@@ -176,56 +206,190 @@ void Application::DrainOpenFiles(){
         DrainOpenFiles();
     });
 }
-void Application::SaveReferencePosition(){
-    if(!splitMode_||referenceInfo_.pages.empty())return;
-    if(auto doc=FindDocument(referenceId_)){doc->view=referenceCanvas_->CurrentView();if(doc->page!=doc->view.page){doc->annotations.clear();doc->annotation=-1;}doc->page=doc->view.page;
-        if(!doc->source.empty()){ReadingPosition p;p.path=doc->source;p.page=doc->view.page;p.offset=doc->view.offset;p.fit=static_cast<int>(doc->view.fit);p.zoom=doc->view.zoom;p.saved=UnixNow();positions_.Remember(std::move(p));}}
+bool Application::IsReference(uint64_t id)const{
+    return reference_.id==id||std::any_of(readers_.begin(),readers_.end(),[id](const auto& r){return r->id==id;});
+}
+void Application::SaveReferencePosition(ReferenceView& view){
+    if(!view.id||!view.pageCount)return;
+    if(auto doc=FindDocument(view.id);doc&&doc!=activeDocument_){
+        doc->view=view.canvas->CurrentView();
+        if(doc->page!=doc->view.page){doc->annotations.clear();doc->annotation=-1;}
+        doc->page=doc->view.page;
+        if(!doc->source.empty()){ReadingPosition p;p.path=doc->source;p.page=doc->view.page;p.offset=doc->view.offset;p.fit=static_cast<int>(doc->view.fit);p.zoom=doc->view.zoom;p.saved=UnixNow();positions_.Remember(std::move(p));}
+    }
 }
 void Application::SetSplit(int mode,uint64_t reference){
     if(busy_||DialogActive())return;
     if(textEditor_.Active()){FinishText(true,[this,mode,reference]{SetSplit(mode,reference);});return;}
-    SaveReferencePosition();mode=std::clamp(mode,0,2);
+    SaveReferencePosition(reference_);mode=std::clamp(mode,0,2);
     if(mode&&documents_.size()<2){auto files=Pick(false);if(files.empty())return;pendingSplitMode_=mode;OpenFiles(std::move(files));return;}
     if(mode){
-        if(reference&&FindDocument(reference)&&activeDocument_&&reference!=activeDocument_->id)referenceId_=reference;
-        if(!FindDocument(referenceId_)||(activeDocument_&&referenceId_==activeDocument_->id)){
-            referenceId_=0;for(const auto& doc:documents_)if(doc!=activeDocument_&&!doc->info.pages.empty()){referenceId_=doc->id;break;}
+        if(!reference)reference=reference_.id;
+        if(!FindDocument(reference)||(activeDocument_&&reference==activeDocument_->id)){
+            reference=0;for(const auto& doc:documents_)if(doc!=activeDocument_&&!doc->info.pages.empty()){reference=doc->id;break;}
         }
-        if(!referenceId_)return;
+        if(!reference)return;
     }
     // Switching between horizontal and vertical split must not replace the original preference.
     if(!splitMode_&&mode)sidebarBeforeSplit_=sidebar_->Visible();
     if(splitMode_&&!mode&&!readingMode_&&!presenting_)sidebar_->Visible(sidebarBeforeSplit_);
     splitMode_=mode;splitBody_->LayoutMode(mode);referencePane_->Visible(mode!=0);primaryCaption_->Visible(mode!=0);
-    if(mode){sidebar_->Visible(false);home_=false;if(mode_==3)Mode(0);LoadReference();}
-    else{++*referenceGeneration_;referenceCanvas_->DocumentPages({},referenceGeneration_->load());referenceInfo_={};referenceId_=0;}
+    if(mode){sidebar_->Visible(false);home_=false;if(mode_==3)Mode(0);}
+    LoadReference(reference_,mode?reference:0);
     SyncDocumentTabs();
 }
 void Application::ShowSplitMenu(){
-    Menu menu;menu.AddItem(L"不分屏",[this]{SetSplit(0);}).Checked(splitMode_==0);
+    const auto displays=DisplayWorkAreas(static_cast<HWND>(window_.NativeHandle()));
+    Menu menu;menu.AddItem(L"不分屏",[this]{SetSplit(0);CloseReaders();}).Checked(splitMode_==0&&readers_.empty());
     menu.AddItem(L"左右分屏",[this]{SetSplit(1);}).Checked(splitMode_==1);
     menu.AddItem(L"上下分屏",[this]{SetSplit(2);}).Checked(splitMode_==2);
     menu.AddItem(L"恢复均分",[this]{splitBody_->Equalize();}).Disabled(!splitMode_);
-    menu.AddItem(L"选择对照文件…",[this]{ChooseReference();}).Disabled(!splitMode_);
+    menu.AddItem(L"选择对照文件…",[this]{ChooseReference(reference_);}).Disabled(!splitMode_);
+    menu.AddSeparator();
+    const auto label=displays.size()>1?L"跨屏分屏（"+std::to_wstring(displays.size())+L" 个显示器）":std::wstring(L"跨屏分屏（需扩展显示器）");
+    menu.AddItem(label,[this]{OpenReaders(true);}).Disabled(displays.size()<2);
+    menu.AddItem(L"新建独立对照窗口",[this]{OpenReaders(false);});
+    if(!readers_.empty())menu.AddItem(L"关闭所有对照窗口",[this]{CloseReaders();});
     menus_.Open(menu,*splitButton_);
 }
-void Application::ChooseReference(){
-    if(busy_)return;Menu menu;
-    for(const auto& doc:documents_)if(doc!=activeDocument_&&!doc->info.pages.empty())menu.AddItem((doc->info.dirty?L"● ":L"")+doc->title,[this,id=doc->id]{SetSplit(splitMode_?splitMode_:1,id);}).Checked(doc->id==referenceId_);
-    menu.AddSeparator();menu.AddItem(L"打开另一文件…",[this]{auto paths=Pick(false);if(!paths.empty()){pendingSplitMode_=splitMode_?splitMode_:1;OpenFiles(std::move(paths));}});menus_.Open(menu,*referenceTitle_);
+void Application::ChooseReference(ReferenceView& view){
+    if(busy_||DialogActive())return;
+    Menu menu;
+    for(const auto& doc:documents_)if((view.window||doc!=activeDocument_)&&!doc->info.pages.empty()){
+        menu.AddItem((doc->info.dirty?L"● ":L"")+doc->title,[this,&view,id=doc->id]{
+            if(view.id==id||busy_||!FindDocument(id))return;
+            SaveReferencePosition(view);LoadReference(view,id);
+        }).Checked(doc->id==view.id);
+    }
+    menu.AddSeparator();
+    menu.AddItem(view.window?L"在主窗口打开另一文件…":L"打开另一文件…",[this,detached=static_cast<bool>(view.window)]{
+        auto paths=Pick(false);if(paths.empty())return;
+        if(!detached)pendingSplitMode_=splitMode_?splitMode_:1;
+        OpenFiles(std::move(paths));
+    });
+    (view.window?view.menus:menus_).Open(menu,*view.title);
 }
-void Application::LoadReference(bool preserve){
-    if(!splitMode_)return;auto doc=FindDocument(referenceId_);if(!doc||doc==activeDocument_)return;
-    doc->Wake();   // The visible reference is not a background tab.
-    const auto state=preserve?referenceCanvas_->CurrentView():doc->view;
-    ++*referenceGeneration_;const auto gen=referenceGeneration_->load();referenceInfo_=doc->info;
-    referenceCanvas_->DocumentPages({},gen);referenceCanvas_->DocumentPages(doc->info.pages,gen);referenceCanvas_->Spread(doc->layout!=0,doc->layout==1);referenceCanvas_->HideAnnotations(doc->hideAnnotations);
-    referenceCanvas_->RestoreView(state);referenceTitle_->Text(L"对照："+doc->title);referenceTitle_->ToolTip(doc->source.wstring());referencePage_->Text(std::to_wstring(state.page+1));referenceCount_->Text(L"/ "+std::to_wstring(doc->info.pages.size()));
+void Application::SwapReference(ReferenceView& view){
+    if(busy_||DialogActive()||!activeDocument_||!FindDocument(view.id))return;
+    if(!view.window){ActivateDocument(view.id);return;}
+    if(textEditor_.Active()){
+        FinishText(true,[this,token=view.generation]{
+            for(auto& r:readers_)if(r->generation==token){SwapReference(*r);break;}
+        });return;
+    }
+    const auto previous=activeDocument_->id;
+    const auto primary=canvas_->CurrentView(),other=view.canvas->CurrentView();
+    if(previous!=view.id){
+        SaveReferencePosition(view);ActivateDocument(view.id);
+        if(!activeDocument_||activeDocument_->id!=view.id)return;
+        LoadReference(view,previous);
+    }
+    canvas_->RestoreView(other);Page(canvas_->CurrentPage(),false);
+    view.canvas->RestoreView(primary);view.page->Text(std::to_wstring(primary.page+1));
+    SetForegroundWindow(static_cast<HWND>(window_.NativeHandle()));canvas_->Focus();
 }
-void Application::WireReference(){
-    auto alive=alive_;auto post=window_.Dispatcher();auto generation=referenceGeneration_;auto* c=referenceCanvas_;
-    c->request_tile=[this,c,alive,post,generation](TileRequest request){
-        auto doc=FindDocument(referenceId_);if(!doc)return;const bool hidden=c->AnnotationsHidden();
+void Application::LoadReference(ReferenceView& view,uint64_t id,bool preserve){
+    const auto gen=++*view.generation;
+    auto* c=view.canvas;
+    const auto state=c->CurrentView();
+    if(view.id!=id||!id)c->DocumentPages({},gen);
+    view.id=id;view.pageCount=0;
+    auto doc=FindDocument(id);if(!doc)return;
+    doc->Wake();
+    const bool active=doc==activeDocument_;
+    const auto target=preserve?state:active?canvas_->CurrentView():doc->view;
+    view.pageCount=static_cast<int>(doc->info.pages.size());
+    c->DocumentPages(doc->info.pages,gen);
+    c->Spread(active?canvas_->Spread():doc->layout!=0,active?canvas_->SpreadCover():doc->layout==1);
+    c->HideAnnotations(active?canvas_->AnnotationsHidden():doc->hideAnnotations);
+    c->RestoreView(target);
+    view.title->Text(L"对照："+doc->title);view.title->ToolTip(doc->source.wstring());
+    view.page->Text(std::to_wstring(c->CurrentPage()+1));view.count->Text(L"/ "+std::to_wstring(view.pageCount));
+    if(view.window)view.window->Title(doc->title+L" — 对照 · LumenPDF");
+}
+void Application::ApplyReaderTheme(ReferenceView& view){
+    view.window->Root().Background(ui::BaseColor(dark_));
+    view.host->Scheme(dark_?lg::Scheme::Dark:lg::Scheme::Light);
+    view.host->BackdropShader(ui::Backdrop(dark_));
+    view.canvas->Dark(dark_);
+    view.window->Invalidate();
+}
+bool Application::CreateReader(const RECT& work,bool fill,uint64_t id){
+    auto reader=std::make_unique<ReferenceView>();auto& view=*reader;
+    view.window=std::make_unique<lg::Window>(WindowSpec{.title=L"对照 · LumenPDF",.size={900,760},.backdrop=Backdrop::None,.titleBar=false});
+    auto& win=*view.window;
+    if(!PlaceReader(win,work,fill,readers_.size()))return false;
+    win.Icon(1);win.MinSize({460,280});win.GlowIntensity(ui::GlowIntensity);
+    auto& host=win.Root().Add<lg::GlassHost>();view.host=&host;host.Grow();host.Padding(0,0);host.Spacing(0);
+    auto& area=host.Add<lg::ContextArea>();area.Grow();
+    view.menus.Attach(area,[post=win.Dispatcher()](std::function<void()> fn){post.Post(std::move(fn));});
+    auto& chrome=area.Add<Column>();chrome.Spacing(0);
+    auto& frame=chrome.Add<lg::WindowFrame>(win);
+    frame.Title(L"LumenPDF · 对照").Icon(lg::Icon::Pdf02);
+    if(!ui::AppIconImage().Empty())frame.Icon(ui::AppIconImage());
+    chrome.Add<lg::Tooltip>().Track(win);
+    auto& pane=chrome.Add<Column>();pane.Grow();pane.Padding(8,4);
+    BuildReference(view,pane);ApplyReaderTheme(view);
+    auto* c=view.canvas;
+    c->Tone(tone_);c->RightMouseNav(settings_.rightMouseNav);c->DisplayScale(win.Scale());c->Paged(settings_.paged);
+    win.OnNativeMessage([c](uint32_t msg,std::uintptr_t w,std::intptr_t){
+        if(msg==WM_DPICHANGED)c->DisplayScale(HIWORD(w)/96.f);
+    });
+    win.BindShortcut(L"Ctrl+0",[c]{c->FitPage();});
+    win.BindShortcut(L"Ctrl+1",[c]{c->ActualSize();});
+    win.BindShortcut(L"Ctrl+2",[c]{c->FitWidth();});
+    win.BindShortcut(L"Ctrl+Plus",[c]{c->Zoom(1.2f);});
+    win.BindShortcut(L"Ctrl+Minus",[c]{c->Zoom(1/1.2f);});
+    win.BindShortcut(L"Ctrl+C",[this,&view]{if(view.window->Focused()!=view.page)CopyReference(view.id,view.canvas->Selected());});
+    win.BindShortcut(L"Ctrl+W",[&win]{win.Close();});
+    win.BindShortcut(L"Escape",[&view]{if(view.menus.IsOpen())view.menus.Close();else view.window->Close();});
+    win.OnClosing([this,&view]{
+        SaveReferencePosition(view);LoadReference(view,0);
+        // The native close handler still holds the window until WM_DESTROY returns.
+        window_.Dispatcher().Post([this]{std::erase_if(readers_,[](const auto& r){return !r->window->NativeHandle();});});
+        return true;
+    });
+    LoadReference(view,id);
+    readers_.push_back(std::move(reader));
+    win.Show(!fill);c->Focus();
+    return true;
+}
+void Application::OpenReaders(bool acrossDisplays){
+    if(!loaded_||!activeDocument_||busy_||DialogActive()||presenting_)return;
+    if(textEditor_.Active()){FinishText(true,[this,acrossDisplays]{OpenReaders(acrossDisplays);});return;}
+    const auto areas=DisplayWorkAreas(static_cast<HWND>(window_.NativeHandle()));
+    if(areas.empty()||(acrossDisplays&&areas.size()<2)){status_->Text(L"未找到扩展显示器，请在 Windows 中选择扩展桌面");return;}
+    if(home_)Home(false);
+    if(mode_==3)Mode(0);
+    if(splitMode_)SaveReferencePosition(reference_);
+    const size_t count=acrossDisplays?areas.size()-1:1;
+    for(size_t i=0;i<count;++i){
+        const auto& work=areas[acrossDisplays?i+1:0];
+        if(acrossDisplays&&i<readers_.size()){
+            if(!PlaceReader(*readers_[i]->window,work,true,i)){status_->Text(L"无法移动对照窗口，请检查显示器连接");return;}
+            continue;
+        }
+        // Prefer the embedded reference, then other open tabs. Spare screens can compare different pages of the same PDF.
+        uint64_t id=0;
+        if(reference_.id&&i==0)id=reference_.id;
+        else for(const auto& doc:documents_)if(doc!=activeDocument_&&!doc->info.pages.empty()&&!IsReference(doc->id)){id=doc->id;break;}
+        if(!id)id=activeDocument_->id;
+        if(!CreateReader(work,acrossDisplays,id)){status_->Text(L"无法建立对照窗口，请检查显示器连接");return;}
+    }
+    if(splitMode_)SetSplit(0);
+}
+void Application::CloseReaders(){
+    // Run WM_DESTROY before discarding the C++ windows so the runtime releases drop targets and UIA.
+    for(auto& reader:readers_){
+        SaveReferencePosition(*reader);LoadReference(*reader,0);
+        if(auto hwnd=static_cast<HWND>(reader->window->NativeHandle()))DestroyWindow(hwnd);
+    }
+    readers_.clear();
+}
+void Application::WireReference(ReferenceView& view){
+    auto alive=alive_;auto post=(view.window?*view.window:window_).Dispatcher();auto generation=view.generation;auto* c=view.canvas;
+    c->request_tile=[this,&view,c,alive,post,generation](TileRequest request){
+        auto doc=FindDocument(view.id);if(!doc)return;const bool hidden=c->AnnotationsHidden();
         doc->worker->Submit([c,alive,post,generation,request,hidden](Engine& e){
             if(!alive->load()||generation->load()!=request.generation||!e.open||(request.cancelled&&request.cancelled->load()))return;
             try{auto bitmap=e.document.Render(request.key.page,request.scale,request.clip,-1,false,hidden,nullptr,false,request.cancelled);
@@ -235,21 +399,32 @@ void Application::WireReference(){
             }catch(const Cancelled&){}catch(...){post.Post([c,alive,generation,request]{if(alive->load()&&generation->load()==request.generation)c->FailTile(request.key);});}
         },false);
     };
-    c->page_changed=[this](int page){if(splitMode_)referencePage_->Text(std::to_wstring(page+1));};
-    c->request_highlight=[this,c,alive,post,generation](HighlightRequest request){
-        auto doc=FindDocument(referenceId_);if(!doc)return;doc->worker->Submit([c,alive,post,generation,request](Engine& e){
+    c->page_changed=[&view](int page){view.page->Text(std::to_wstring(page+1));};
+    c->request_highlight=[this,&view,c,alive,post,generation](HighlightRequest request){
+        auto doc=FindDocument(view.id);if(!doc)return;doc->worker->Submit([c,alive,post,generation,request](Engine& e){
             if(!alive->load()||generation->load()!=request.generation||request.cancelled->load()||!e.open)return;
             try{auto resolved=request;auto quads=ResolveHighlight(e.document,resolved);post.Post([c,alive,generation,resolved,quads=std::move(quads)]()mutable{if(alive->load()&&generation->load()==resolved.generation)c->AcceptHighlight(resolved,std::move(quads));});}catch(...){}
         },false);
     };
-    c->copy_selection=[this](auto selection){CopyReference(selection);};
-    c->context_menu=[this](lg::Point point){Menu menu;menu.AddItem(L"复制对照窗格所选文字",[this]{CopyReference(referenceCanvas_->Selected());}).Disabled(!referenceCanvas_->HasTextSelection());menu.AddItem(L"交换窗格，编辑此文档",[this]{ActivateDocument(referenceId_);}).Disabled(busy_);menus_.Open(menu,point);};
-    c->files_dropped=[this](std::vector<fs::path> paths){pendingSplitMode_=splitMode_?splitMode_:1;OpenFiles(std::move(paths));};
-    c->request_links=[this,c,alive,post,generation](int page,uint64_t gen){auto doc=FindDocument(referenceId_);if(!doc)return;doc->worker->Submit([c,alive,post,generation,page,gen](Engine& e){if(!alive->load()||generation->load()!=gen||!e.open)return;try{auto links=e.document.Links(page);post.Post([c,alive,generation,page,gen,links=std::move(links)]()mutable{if(alive->load()&&generation->load()==gen)c->AcceptLinks(page,gen,std::move(links));});}catch(...){}},false);};
-    c->activate_link=[this](const Link& link){if(link.External())FollowLink(link);else referenceCanvas_->GoToPoint(link.page,link.targetY);};
+    c->copy_selection=[this,&view](auto selection){CopyReference(view.id,selection);};
+    c->context_menu=[this,&view,c](lg::Point point){
+        Menu menu;
+        menu.AddItem(L"复制对照窗格所选文字",[this,&view,c]{CopyReference(view.id,c->Selected());}).Disabled(!c->HasTextSelection());
+        menu.AddItem(L"交换窗格，编辑此文档",[this,&view]{SwapReference(view);}).Disabled(busy_);
+        (view.window?view.menus:menus_).Open(menu,point);
+    };
+    c->files_dropped=[this,&view](std::vector<fs::path> paths){
+        if(!view.window)pendingSplitMode_=splitMode_?splitMode_:1;
+        OpenFiles(std::move(paths));
+    };
+    c->request_links=[this,&view,c,alive,post,generation](int page,uint64_t gen){auto doc=FindDocument(view.id);if(!doc)return;doc->worker->Submit([c,alive,post,generation,page,gen](Engine& e){if(!alive->load()||generation->load()!=gen||!e.open)return;try{auto links=e.document.Links(page);post.Post([c,alive,generation,page,gen,links=std::move(links)]()mutable{if(alive->load()&&generation->load()==gen)c->AcceptLinks(page,gen,std::move(links));});}catch(...){}},false);};
+    c->activate_link=[this,&view,c](const Link& link){
+        if(link.External())FollowLink(link);
+        else{c->GoToPoint(link.page,link.targetY);view.page->Text(std::to_wstring(c->CurrentPage()+1));}
+    };
 }
-void Application::CopyReference(PdfCanvas::TextSelection selection){
-    auto doc=FindDocument(referenceId_);if(!doc||selection.page<0)return;auto alive=alive_;auto post=window_.Dispatcher();
+void Application::CopyReference(uint64_t id,PdfCanvas::TextSelection selection){
+    auto doc=FindDocument(id);if(!doc||selection.page<0)return;auto alive=alive_;auto post=window_.Dispatcher();
     doc->worker->Submit([this,alive,post,selection](Engine& e){try{const auto text=SelectedText(e.document,selection);post.Post([this,alive,text]{if(alive->load())try{CopyText(static_cast<HWND>(window_.NativeHandle()),text);status_->Text(L"已复制对照窗格的文字");}catch(const std::exception& ex){Fail(Wide(ex.what()));}});}catch(...){} });
 }
 } // namespace lpdf
@@ -305,12 +480,12 @@ void Application::WorkspaceSmokeTick(){
             check(info_.canRedo,"A undo history survived tab switching");ActivateDocument(smokeDocumentB_);
             Task(L"测试 B 保留修改",[](Engine& e,const Cancel&){bool own=false;for(const auto& a:e.document.Annotations(0))if(a.text==L"workspace-B")own=true;if(!own||!e.document.Info().canUndo)throw std::runtime_error("A undo changed B");});break;
         case 6:
-            SetSplit(1,smokeDocumentA_);check(splitMode_==1&&referenceInfo_.pages.size()==3&&info_.pages.size()==2,"different document split binding");
-            referenceCanvas_->GoTo(2);SetSplit(2);check(referenceCanvas_->CurrentPage()==2&&splitBody_->LayoutMode()==2,"orientation preserves reference position");Backup();break;
+            SetSplit(1,smokeDocumentA_);check(splitMode_==1&&reference_.pageCount==3&&info_.pages.size()==2,"different document split binding");
+            reference_.canvas->GoTo(2);SetSplit(2);check(reference_.canvas->CurrentPage()==2&&splitBody_->LayoutMode()==2,"orientation preserves reference position");Backup();break;
         case 7:
             if(FindDocument(smokeDocumentA_)->backupPending->load()||FindDocument(smokeDocumentB_)->backupPending->load())return;
             check(fs::exists(FindDocument(smokeDocumentA_)->recovery)&&fs::exists(FindDocument(smokeDocumentB_)->recovery),"all dirty tabs backed up independently");
-            ActivateDocument(smokeDocumentA_);check(referenceId_==smokeDocumentB_&&referenceInfo_.pages.size()==2&&info_.pages.size()==3,"swap panes uses correct engines");
+            ActivateDocument(smokeDocumentA_);check(reference_.id==smokeDocumentB_&&reference_.pageCount==2&&info_.pages.size()==3,"swap panes uses correct engines");
             check(canvas_->CurrentPage()==2,"reference reading position follows document on swap");documentTabs_->MoveTab(0,1);break;
         case 8:check(activeDocument_->id==smokeDocumentA_,"reorder keeps active identity");CycleDocument(1);break;
         case 9:check(activeDocument_->id==smokeDocumentB_,"cycle follows visual tab order");CloseDocument(smokeDocumentB_);break;
@@ -362,9 +537,61 @@ void Application::WorkspaceSmokeTick(){
             check(info_.dirty&&info_.canUndo,"new tab retains edits before failed save");fs::create_directories(out/L"blocked.pdf");source_=out/L"blocked.pdf";Save(false);break;
         case 25:
             check(DialogActive()&&info_.dirty&&info_.canUndo&&documents_.size()==2,"failed save preserves dirty state and history");CloseDialog();source_.clear();break;
-        case 26:
+        case 26:{
             check(ReadBytes(fixtures/L"links.pdf")==originalA&&ReadBytes(fixtures/L"forms-mixed.pdf")==originalB,"input PDFs unchanged after failure tests");
-            report<<"PASS: independent documents, dirty state, undo/redo, view/query, reorder, close/cancel/save, both split orientations/geometry, failed save, pane swap, per-tab backups, exit cancel, failed/password open.\n";report.flush();
+            const auto areas=DisplayWorkAreas(static_cast<HWND>(window_.NativeHandle()));
+            check(!areas.empty(),"desktop work area unavailable");
+            report<<"display count="<<areas.size()<<"\n";
+            OpenReaders(areas.size()>1);
+            check(!splitMode_&&!readers_.empty()&&readers_.front()->id==smokeDocumentA_,"detach existing comparison");
+            if(areas.size()>1){
+                check(readers_.size()==areas.size()-1,"one reader per additional monitor");
+                for(size_t i=0;i<readers_.size();++i){
+                    const auto hwnd=static_cast<HWND>(readers_[i]->window->NativeHandle());
+                    check(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONULL)==MonitorFromRect(&areas[i+1],MONITOR_DEFAULTTONULL),"reader target monitor");
+                }
+            }
+            if(readers_.size()<2)OpenReaders(false);
+            break;
+        }
+        case 27:{
+            check(readers_.size()>=2&&readers_[0]->window->NativeHandle()!=readers_[1]->window->NativeHandle(),"two independent comparison HWNDs");
+            for(auto& r:readers_){
+                if(!r->window->FramesPresented()||r->canvas->AbsoluteBounds().h<100){if(++settleTicks<20)return;check(false,"detached reader not laid out");}
+            }
+            LoadReference(*readers_[1],smokeDocumentA_);
+            readers_[0]->canvas->GoTo(0);readers_[1]->canvas->GoTo(2);
+            check(readers_[0]->canvas->CurrentPage()==0&&readers_[1]->canvas->CurrentPage()==2&&info_.dirty,"independent reading positions and unsaved primary");
+            SetPaged(true,false);
+            auto& reader=*readers_.front();reader.canvas->FitPage();reader.canvas->GoTo(0);
+            const auto bounds=reader.canvas->AbsoluteBounds();const float scale=reader.window->Scale();
+            auto hwnd=static_cast<HWND>(reader.window->NativeHandle());
+            POINT pt{LONG((bounds.x+bounds.w*.5f)*scale),LONG((bounds.y+bounds.h*.5f)*scale)};
+            check(ClientToScreen(hwnd,&pt)!=FALSE,"reader wheel screen coordinates");
+            for(int delta:{-WHEEL_DELTA,-WHEEL_DELTA,WHEEL_DELTA})
+                check(PostMessageW(hwnd,WM_MOUSEWHEEL,MAKEWPARAM(0,delta),MAKELPARAM(pt.x,pt.y))!=FALSE,"post wheel to comparison");
+            break;
+        }
+        case 28:{
+            if(readers_[0]->canvas->CurrentPage()!=1&&++settleTicks<12)return;
+            check(readers_[0]->canvas->CurrentPage()==1&&readers_[1]->canvas->CurrentPage()==2&&canvas_->CurrentPage()==0,
+                  "native paged wheel isolated to first reader");
+            SetPaged(false,false);
+            SwapReference(*readers_[1]);
+            check(activeDocument_->id==smokeDocumentA_&&canvas_->CurrentPage()==2&&readers_[1]->pageCount==1,"detached reader swaps with main");
+            readers_[0]->window->Close();break;
+        }
+        case 29:{
+            const auto areas=DisplayWorkAreas(static_cast<HWND>(window_.NativeHandle()));
+            if(readers_.size()!=std::max<size_t>(2,areas.size()-1)-1&&++settleTicks<20)return;
+            check(readers_.size()==std::max<size_t>(2,areas.size()-1)-1&&documents_.size()==2,"close reader without closing tabs");
+            check(FindDocument(readers_.front()->id)->info.dirty,"dirty session preserved after detached swap");
+            CloseReaders();check(readers_.empty()&&documents_.size()==2,"exit detached comparison");
+            OpenReaders(false);break;
+        }
+        case 30:
+            check(readers_.size()==1&&readers_[0]->window->Visible(),"reopen reader before workspace exit");
+            report<<"PASS: independent documents, dirty state, undo/redo, view/query, reorder, close/cancel/save, both split orientations/geometry, detached readers, failed save, pane swap, per-tab backups, exit cancel, failed/password open.\n";report.flush();
             workspaceSmokeStage_=100;closing_=true;window_.Close();return;
         default:throw std::runtime_error("invalid workspace test stage");
         }

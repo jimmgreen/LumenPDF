@@ -20,7 +20,7 @@ C++20 · [MuPDF 1.28.4](https://mupdf.com) · [LiquidGlassUI](https://github.com
     <td width="50%" valign="top"><img src="docs/images/annotate.png" alt="批注"><br><b>批注</b> · 高亮、下划线、便签、形状、手绘、签名；侧栏按页列出全部批注，选中即可改颜色与透明度</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><img src="docs/images/split.png" alt="分屏对照"><br><b>多标签 + 分屏对照</b> · 多个文档在同一窗口的标签页中打开，左右或上下分屏对照阅读，一键交换编辑侧</td>
+    <td width="50%" valign="top"><img src="docs/images/split.png" alt="分屏对照"><br><b>多标签 + 分屏对照</b> · 支持左右、上下及跨显示器分屏，可一键交换编辑侧</td>
     <td width="50%" valign="top"><img src="docs/images/merge.png" alt="合并"><br><b>混合格式合并</b> · PDF、Word、Excel、PPT、TXT、图片一起合并，可设页码范围、按文件名生成目录</td>
   </tr>
 </table>
@@ -37,11 +37,11 @@ C++20 · [MuPDF 1.28.4](https://mupdf.com) · [LiquidGlassUI](https://github.com
 | `LumenPDF-<版本>-portable-x64.zip` | 便携版：解压即用，整个文件夹可随意移动 |
 | `SHA256SUMS` | 安装包的 SHA-256 校验值 |
 
-**国内下载慢？** 在 GitHub 下载地址前加上加速镜像前缀即可，例如 v0.5.3 安装版：
+**国内下载慢？** 在 GitHub 下载地址前加上加速镜像前缀即可，例如 v0.5.4 安装版：
 
 ```
-https://gh-proxy.com/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.3/LumenPDF-0.5.3-setup.exe
-https://ghfast.top/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.3/LumenPDF-0.5.3-setup.exe
+https://gh-proxy.com/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.4/LumenPDF-0.5.4-setup.exe
+https://ghfast.top/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.4/LumenPDF-0.5.4-setup.exe
 ```
 
 这些镜像是第三方公益服务，可用性随时可能变化；下载后可用 `SHA256SUMS` 核对（PowerShell：`Get-FileHash <文件>`）。
@@ -50,6 +50,7 @@ https://ghfast.top/https://github.com/jimmgreen/LumenPDF/releases/download/v0.5.
 ## 功能
 
 - **阅读**：连续 / 翻页 / 单双页 / 页面网格；缩略图、目录、批注列表、全文搜索；多文档标签与同窗分屏；护眼与夜间配色；框选放大与放大镜；全屏演示；临时旋转视图；记住每个文件的阅读位置。
+- **跨屏对照**　Windows 选择扩展桌面后，点击「分屏 → 跨屏分屏」。主窗口留在当前屏，其余每台显示器各开一个对照窗口，可独立选文件、翻页和缩放。文档不足时可对照同一份 PDF 的不同页。单屏也可用「新建独立对照窗口」。关闭对照窗口会保留文档标签。
 - **批注**：文字框（本机字体、粗斜体、下划线、对齐）、便签、高亮、下划线、删除线、矩形、椭圆、直线、箭头、手绘、印章、图片；保存后仍是标准 PDF 批注，可在其它阅读器中编辑。
 - **填写与签名**：AcroForm 表单填写；手写 / 图片签名、日期、✓ ✗ 快速放置。
 - **涂黑**：真正删除选中区域下的文字、图片和矢量内容，并另存副本（不是盖一个黑框）。
