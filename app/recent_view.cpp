@@ -61,7 +61,7 @@ void RecentView::AcceptInfo(const fs::path& path,int64_t opened,RecentInfo info)
     for(auto& item:items_)if(item.entry.opened==opened&&RecentFiles::SamePath(item.entry.path,path)){
         const bool relayout=(info.state==RecentInfo::State::Missing)!=(item.info.state==RecentInfo::State::Missing);
         item.info=std::move(info);item.bitmap.Reset();
-        if(relayout)Layout();
+        if(relayout){item.shortWidth=-1;Layout();}
         Invalidate();return;
     }
 }
@@ -127,7 +127,12 @@ void RecentView::Prepare(lg::Painter& p){
     }
 }
 const std::wstring& RecentView::ShortFolder(lg::Painter& p,const Item& item,float width)const{
-    if(std::abs(item.shortWidth-width)>.5f){item.shortFolder=Elide(p,item.folder,TextRole::Caption,width,true);item.shortWidth=width;}
+    if(std::abs(item.shortWidth-width)>.5f){
+        item.shortFolder=item.info.state==RecentInfo::State::Missing?
+            Elide(p,L"文件已移动或删除 · "+item.folder,TextRole::Caption,width,false):
+            Elide(p,item.folder,TextRole::Caption,width,true);
+        item.shortWidth=width;
+    }
     return item.shortFolder;
 }
 void RecentView::Draw(lg::Painter& p,const lg::Theme& theme){
@@ -208,17 +213,20 @@ void RecentView::DrawRow(lg::Painter& p,const lg::Theme& theme,const Slot& slot)
         p.FillRoundedRect(tile,11,Ink(*this,theme,.07f));
         ui::DrawGlyph(p,glyph::kLock,tile,19,Ink(*this,theme,.8f));
     }else ui::DrawFileIcon(p,item.kind,tile,38,17);
-    // 右侧信息列：窄窗口时省略大小列；悬停时换成操作按钮。
+    // 日期始终在操作区左侧。窄窗口也为按钮留位，避免悬停时日期和文件名跳动。
     const bool wide=r.w>=620;
-    const float metaW=wide?250.0f:130.0f;
-    const float textX=tile.Right()+12,textW=std::max(40.0f,r.Right()-metaW-16-textX);
+    const float right=r.Right()-16;
+    const float dateX=wide?right-250:ActionRect(r,0).x-8-80;
+    const float textX=tile.Right()+12,textW=std::max(0.0f,dateX-textX-8);
     auto name=Elide(p,item.name,TextRole::Body,textW-(item.entry.pinned?20:0),false);
     p.DrawText(name,{textX,r.y+9,textW,22},TextRole::Body,Ink(*this,theme,missing?.38f:.92f));
     if(item.entry.pinned){
         const float nw=p.MeasureText(name,TextRole::Body).w;
         ui::DrawGlyph(p,glyph::kPin,{textX+nw+6,r.y+13,14,14},13,Ink(*this,theme,.6f));
     }
-    p.DrawText(missing?L"文件已移动或删除 · "+item.folder:ShortFolder(p,item,textW),{textX,r.y+31,textW,18},TextRole::Caption,Ink(*this,theme,missing?.32f:.5f));
+    p.DrawText(ShortFolder(p,item,textW),{textX,r.y+31,textW,18},TextRole::Caption,Ink(*this,theme,missing?.32f:.5f));
+    p.DrawText(RelativeTime(item.entry.opened,now_),{dateX,r.y,wide?120.f:80.f,r.h},TextRole::Caption,
+               Ink(*this,theme,hot||(focused_&&index==selected_)?.72f:.58f));
     if(hot){
         const wchar_t* glyphs[]={glyph::kPin,glyph::kFolderOpen,glyph::kClose};
         const Part parts[]={Part::Pin,Part::Reveal,Part::Remove};
@@ -231,16 +239,11 @@ void RecentView::DrawRow(lg::Painter& p,const lg::Theme& theme,const Slot& slot)
         }
         return;
     }
-    const float right=r.Right()-16;
-    std::wstring size;
-    if(item.info.state==RecentInfo::State::Present){
-        size=FormatBytes(item.info.bytes);
+    if(wide&&item.info.state==RecentInfo::State::Present){
+        auto size=FormatBytes(item.info.bytes);
         if(item.info.pages>0)size=std::to_wstring(item.info.pages)+L" 页 · "+size;
-    }
-    if(wide){
-        p.DrawText(RelativeTime(item.entry.opened,now_),{right-250,r.y,120,r.h},TextRole::Caption,Ink(*this,theme,.58f));
         p.DrawText(size,{right-125,r.y,125,r.h},TextRole::Caption,Ink(*this,theme,.45f),Align::Trailing);
-    }else p.DrawText(RelativeTime(item.entry.opened,now_),{right-130,r.y,130,r.h},TextRole::Caption,Ink(*this,theme,.58f),Align::Trailing);
+    }
 }
 void RecentView::DrawEmpty(lg::Painter& p,const lg::Theme& theme)const{
     const bool filtered=!filter_.empty()&&!items_.empty();
